@@ -1,14 +1,50 @@
-import jsPDF from 'jspdf';
+import jsPDF, { GState } from 'jspdf';
 import QRCode from 'qrcode';
+import type { Song } from '../types';
+import { createPixelatedDataUrl } from './image';
 
 const TILE_SIZE_CM = 6;
 const TILES_PER_ROW = 3;
 const MARGIN_CM = 1.5;
 const SPACING_CM = 0;
 
+export interface GeneratePDFOptions {
+  // When true, each front tile gets a pixelated version of the song's album
+  // art as a background behind the title, artist and year.
+  useAlbumArt?: boolean;
+}
+
+// Builds pixelated album-art data URLs keyed by source URL. Failures (e.g. a
+// missing image or a CORS error) are skipped so the tile just falls back to a
+// plain background.
+async function buildAlbumArtCache(songs: Song[]): Promise<Map<string, string>> {
+  const cache = new Map<string, string>();
+  const urls = [
+    ...new Set(songs.map((s) => s.albumArtUrl).filter((u): u is string => !!u)),
+  ];
+
+  await Promise.all(
+    urls.map(async (url) => {
+      try {
+        cache.set(url, await createPixelatedDataUrl(url));
+      } catch (error) {
+        console.error('Error processing album art:', error);
+      }
+    }),
+  );
+
+  return cache;
+}
+
 export async function generatePDF(
-  songs: { title: string; artist: string; year: number; spotifyUri: string }[],
+  songs: Song[],
+  options: GeneratePDFOptions = {},
 ) {
+  const { useAlbumArt = false } = options;
+  const albumArtCache = useAlbumArt
+    ? await buildAlbumArtCache(songs)
+    : new Map<string, string>();
+
   const pdf = new jsPDF({
     putOnlyUsedFonts: true,
     unit: 'cm',
@@ -46,6 +82,19 @@ export async function generatePDF(
         { align: 'center' },
       );
       pdf.setTextColor(0);
+    }
+
+    // Draw pixelated album art as a background, dimmed behind a translucent
+    // white scrim so the text stays readable.
+    const artDataUrl = song.albumArtUrl
+      ? albumArtCache.get(song.albumArtUrl)
+      : undefined;
+    if (artDataUrl) {
+      pdf.addImage(artDataUrl, 'PNG', x, y, TILE_SIZE_CM, TILE_SIZE_CM);
+      pdf.setGState(new GState({ opacity: 0.6 }));
+      pdf.setFillColor(255, 255, 255);
+      pdf.rect(x, y, TILE_SIZE_CM, TILE_SIZE_CM, 'F');
+      pdf.setGState(new GState({ opacity: 1 }));
     }
 
     // Draw tile border

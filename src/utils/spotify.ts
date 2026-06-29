@@ -32,7 +32,7 @@ export function extractPlaylistId(url: string): string {
 export async function fetchPlaylistTracks(playlistId: string): Promise<Song[]> {
   const token = await getSpotifyToken();
   const response = await fetch(
-    `${SPOTIFY_API_BASE}/playlists/${playlistId}/tracks?fields=items(track(uri,name,artists(name),album(release_date)))`,
+    `${SPOTIFY_API_BASE}/playlists/${playlistId}/tracks?fields=items(track(uri,name,artists(name),album(release_date,images)))`,
     {
       headers: {
         Authorization: `Bearer ${token}`,
@@ -52,5 +52,18 @@ export async function fetchPlaylistTracks(playlistId: string): Promise<Song[]> {
       artist: item.track.artists[0].name,
       year: parseInt(item.track.album.release_date.substring(0, 4), 10),
       spotifyUri: item.track.uri,
+      albumArtUrl: pickAlbumArtUrl(item.track.album.images),
     }));
+}
+
+// Spotify returns album images sorted largest-first. We use a medium-sized
+// source image (it gets pixelated anyway, so the largest is overkill).
+function pickAlbumArtUrl(
+  images: { url: string; width: number; height: number }[],
+): string | undefined {
+  if (!images || images.length === 0) {
+    return undefined;
+  }
+  const middle = images[Math.floor(images.length / 2)];
+  return (middle ?? images[0]).url;
 }

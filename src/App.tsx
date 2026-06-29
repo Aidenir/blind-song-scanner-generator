@@ -10,6 +10,7 @@ import { useDebouncedCallback } from 'use-debounce';
 function App() {
   const [songs, setSongs] = useState<Song[]>([]);
   const [showBackWarning, setShowBackWarning] = useState(false);
+  const [useAlbumArt, setUseAlbumArt] = useState(false);
 
   useEffect(() => {
     if (localStorage.getItem('songs') !== null) {
@@ -54,7 +55,7 @@ function App() {
 
   const handleGeneratePDF = async () => {
     try {
-      const pdf = await generatePDF(songs);
+      const pdf = await generatePDF(songs, { useAlbumArt });
       pdf.save('blind-song-scanner-tiles.pdf');
     } catch (error) {
       console.error('Error generating PDF:', error);
@@ -87,7 +88,9 @@ function App() {
           happen. <br />
           Click "Generate PDF" to create printable song tiles. Each tile will be
           6x6cm with the song information on the front and a QR code on the
-          back. Make sure to print double-sided.
+          back. Make sure to print double-sided. <br />
+          Enable "Album art background" to print a pixelated version of each
+          song's album cover behind the song information.
         </div>
         <div className="bg-white rounded-lg shadow-lg p-3 sm:p-6">
           <div className="flex justify-between items-center mb-6">
@@ -103,14 +106,39 @@ function App() {
                 Imported tracks
               </h1>
             </div>
-            <button
-              onClick={handleGeneratePDF}
-              className="inline-flex items-center px-3 sm:px-4 py-2 border border-transparent text-sm font-medium rounded-md shadow-sm text-white bg-[#1DB954] hover:bg-[#1ed760] focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-[#1DB954] transition-colors"
-            >
-              <FileDown className="w-5 h-5 mr-2" />
-              <span className="hidden sm:inline">Generate PDF</span>
-              <span className="sm:hidden">PDF</span>
-            </button>
+            <div className="flex items-center gap-3 sm:gap-4">
+              <label className="inline-flex items-center cursor-pointer select-none gap-2">
+                <span className="hidden sm:inline text-sm text-gray-600">
+                  Album art background
+                </span>
+                <span className="sm:hidden text-xs text-gray-600">
+                  Album art
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={useAlbumArt}
+                  onClick={() => setUseAlbumArt((v) => !v)}
+                  className={`relative inline-flex h-6 w-11 flex-shrink-0 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-[#1DB954] ${
+                    useAlbumArt ? 'bg-[#1DB954]' : 'bg-gray-300'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                      useAlbumArt ? 'translate-x-6' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </label>
+              <button
+                onClick={handleGeneratePDF}
+                className="inline-flex items-center px-3 sm:px-4 py-2 border border-transparent text-sm font-medium rounded-md shadow-sm text-white bg-[#1DB954] hover:bg-[#1ed760] focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-[#1DB954] transition-colors"
+              >
+                <FileDown className="w-5 h-5 mr-2" />
+                <span className="hidden sm:inline">Generate PDF</span>
+                <span className="sm:hidden">PDF</span>
+              </button>
+            </div>
           </div>
 
           <SongTable songs={songs} onEdit={handleEdit} />

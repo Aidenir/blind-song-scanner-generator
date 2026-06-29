@@ -3,6 +3,7 @@ export interface Song {
   artist: string;
   year: number;
   spotifyUri: string;
+  albumArtUrl?: string;
 }
 
 export interface SpotifyTrack {
@@ -10,6 +11,7 @@ export interface SpotifyTrack {
   artists: { name: string }[];
   album: {
     release_date: string;
+    images: { url: string; width: number; height: number }[];
   };
   uri: string;
 }
