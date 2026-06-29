@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
-import { FileDown, ArrowLeft } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { FileDown, ArrowLeft, Loader2 } from 'lucide-react';
+import { Link, useSearchParams } from 'react-router-dom';
 import { SongTable } from '../components/SongTable';
 import { WarningPopUp } from '../components/WarningPopUp.tsx';
 import { PlaylistInput } from './PlaylistInput';
@@ -10,6 +10,7 @@ import {
   type CardStyle,
 } from '../utils/pdfGenerator';
 import { isConnected, redirectToSpotifyLogin } from '../utils/spotifyAuth';
+import { extractPlaylistId, fetchPlaylist } from '../utils/spotify';
 import { createBlurredArtDataUrl } from '../utils/image';
 import QRCode from 'qrcode';
 import type { Song } from '../types';
@@ -18,6 +19,18 @@ import { useDebouncedCallback } from 'use-debounce';
 interface GeneratePageProps {
   authError: string | null;
 }
+
+// Songs per generated PDF. Larger playlists are split across several files so
+// no single document grows big enough to exhaust the browser's memory while
+// jsPDF builds it in one string. The first file carries the rules leaflet.
+const SONGS_PER_PDF = 300;
+
+// The card-style choices, shared by the Front and Back toggles.
+const STYLE_OPTIONS = [
+  ['plain', 'Plain'],
+  ['flair', 'Flair'],
+  ['art', 'Album art'],
+] as const;
 
 const TOGGLE_BASE =
   'relative inline-flex h-6 w-11 flex-shrink-0 items-center rounded-full transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-party-pink focus-visible:ring-offset-2 focus-visible:ring-offset-nightdark';
@@ -28,18 +41,45 @@ export function GeneratePage({ authError }: GeneratePageProps) {
   const [songs, setSongs] = useState<Song[]>([]);
   const [playlistName, setPlaylistName] = useState('');
   const [showBackWarning, setShowBackWarning] = useState(false);
-  const [cardStyle, setCardStyle] = useState<CardStyle>('plain');
+  const [frontStyle, setFrontStyle] = useState<CardStyle>('plain');
+  const [backStyle, setBackStyle] = useState<CardStyle>('plain');
   const [backdropArtUrl, setBackdropArtUrl] = useState<string | null>(null);
   const [backdropBlur, setBackdropBlur] = useState(12);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [previewQr, setPreviewQr] = useState<string | null>(null);
   const [portrait, setPortrait] = useState(false);
   const [paperSize, setPaperSize] = useState<PaperSize>('a4');
+  const [songLimit, setSongLimit] = useState<number | null>(null);
+  const [generating, setGenerating] = useState(false);
+  const [pdfError, setPdfError] = useState<string | null>(null);
   const connected = isConnected();
 
-  // Unique album covers, used to pick the QR-side background.
+  // A curated deck from the landing page arrives as ?playlist=<url>. When the
+  // user is connected we import it automatically; otherwise PlaylistInput's
+  // connect screen shows and the OAuth round-trip returns to this same URL.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const playlistParam = searchParams.get('playlist');
+  // Start in the loading state when an import is about to run so the manual
+  // form never flashes first.
+  const [importing, setImporting] = useState(
+    () => !!playlistParam && connected,
+  );
+  const [importError, setImportError] = useState<string | null>(null);
+
+  // How many songs actually go into the PDF. Large playlists are capped so the
+  // generated document (every tile embeds a QR, and album art embeds a PNG)
+  // doesn't exhaust the browser's memory mid-render.
+  const effectiveLimit = Math.min(songLimit ?? songs.length, songs.length);
+  const limitedSongs = songs.slice(0, effectiveLimit);
+  // How many PDFs the current selection will download.
+  const fileCount = Math.max(1, Math.ceil(effectiveLimit / SONGS_PER_PDF));
+
+  // Unique album covers (from the included songs), used to pick the QR-side
+  // background.
   const albumArts = Array.from(
-    new Set(songs.map((s) => s.albumArtUrl).filter((u): u is string => !!u)),
+    new Set(
+      limitedSongs.map((s) => s.albumArtUrl).filter((u): u is string => !!u),
+    ),
   );
   const selectedArt = backdropArtUrl ?? albumArts[0] ?? null;
   // Card aspect (width / height): square is 1, portrait is taller.
@@ -56,10 +96,10 @@ export function GeneratePage({ authError }: GeneratePageProps) {
   );
 
   useEffect(() => {
-    if (cardStyle === 'art' && selectedArt) {
+    if (backStyle === 'art' && selectedArt) {
       regenPreview(selectedArt, backdropBlur, previewAspect);
     }
-  }, [cardStyle, selectedArt, backdropBlur, previewAspect, regenPreview]);
+  }, [backStyle, selectedArt, backdropBlur, previewAspect, regenPreview]);
 
   // A sample QR (first track) for the preview.
   useEffect(() => {
@@ -81,6 +121,42 @@ export function GeneratePage({ authError }: GeneratePageProps) {
     }
     setPlaylistName(localStorage.getItem('playlistName') ?? '');
   }, []);
+
+  // Auto-import a curated deck linked from the landing page. Attempted once per
+  // URL; on failure we fall back to the manual form with the URL pre-filled.
+  useEffect(() => {
+    if (!playlistParam || !connected) return;
+
+    let cancelled = false;
+    setImporting(true);
+    setImportError(null);
+    (async () => {
+      try {
+        const { name, tracks } = await fetchPlaylist(
+          extractPlaylistId(playlistParam),
+        );
+        if (cancelled) return;
+        localStorage.setItem('songs', JSON.stringify(tracks));
+        localStorage.setItem('playlistName', name);
+        setPlaylistName(name);
+        setSongs(tracks);
+        // Drop the param so a refresh doesn't re-import the deck.
+        setSearchParams({}, { replace: true });
+      } catch (err) {
+        if (!cancelled) {
+          setImportError(
+            err instanceof Error ? err.message : 'Failed to load playlist',
+          );
+        }
+      } finally {
+        if (!cancelled) setImporting(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [playlistParam, connected, setSearchParams]);
 
   const saveSongsDebounced = useDebouncedCallback((songs: Song[]) => {
     localStorage.setItem('songs', JSON.stringify(songs));
@@ -112,6 +188,15 @@ export function GeneratePage({ authError }: GeneratePageProps) {
     setSongs([]);
   };
 
+  if (importing) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center gap-4 px-4">
+        <Loader2 className="h-10 w-10 animate-spin text-party-pink" />
+        <p className="text-sm text-white/60">Loading playlist…</p>
+      </div>
+    );
+  }
+
   if (songs.length === 0) {
     return (
       <PlaylistInput
@@ -119,23 +204,47 @@ export function GeneratePage({ authError }: GeneratePageProps) {
         isConnected={connected}
         onConnect={redirectToSpotifyLogin}
         authError={authError}
+        initialUrl={playlistParam ?? ''}
+        initialError={importError}
       />
     );
   }
 
   const handleGeneratePDF = async () => {
+    setPdfError(null);
+    setGenerating(true);
     try {
-      const pdf = await generatePDF(songs, {
-        cardStyle,
-        playlistName,
-        portrait,
-        paperSize,
-        backdropArtUrl: backdropArtUrl ?? undefined,
-        backdropBlur,
-      });
-      pdf.save('blind-song-scanner-tiles.pdf');
+      // Split large playlists into separate files of SONGS_PER_PDF tracks each.
+      // The first file carries the rules leaflet; later ones are tiles only.
+      const chunks: Song[][] = [];
+      for (let i = 0; i < limitedSongs.length; i += SONGS_PER_PDF) {
+        chunks.push(limitedSongs.slice(i, i + SONGS_PER_PDF));
+      }
+      const multiple = chunks.length > 1;
+
+      for (let part = 0; part < chunks.length; part++) {
+        const pdf = await generatePDF(chunks[part], {
+          frontStyle,
+          backStyle,
+          playlistName,
+          portrait,
+          paperSize,
+          backdropArtUrl: backdropArtUrl ?? undefined,
+          backdropBlur,
+          includeLeaflet: part === 0,
+        });
+        const name = multiple
+          ? `blind-song-scanner-tiles-part-${part + 1}.pdf`
+          : 'blind-song-scanner-tiles.pdf';
+        pdf.save(name);
+      }
     } catch (error) {
       console.error('Error generating PDF:', error);
+      setPdfError(
+        'Could not generate the PDF — the playlist may be too large for the browser to render at once. Try lowering the song count.',
+      );
+    } finally {
+      setGenerating(false);
     }
   };
 
@@ -178,9 +287,10 @@ export function GeneratePage({ authError }: GeneratePageProps) {
           </span>{' '}
           (not the short edge) so each QR lines up behind its song. The first
           sheet is a fold-up rules leaflet — cut it out and fold it twice to
-          card size for your box. Pick a card style — "Plain", "Flair" (white
-          with colourful corner accents, easy on ink) or "Album art" — and
-          "Portrait" for taller playing-card-shaped cards.
+          card size for your box. Pick a style for the front and the QR back
+          independently — "Plain", "Flair" (white with colourful corner accents,
+          easy on ink) or "Album art" — and "Portrait" for taller
+          playing-card-shaped cards.
         </div>
 
         <div className="surface p-3 sm:p-6">
@@ -198,33 +308,34 @@ export function GeneratePage({ authError }: GeneratePageProps) {
               </h2>
             </div>
             <div className="flex flex-wrap items-center gap-3 sm:gap-4">
-              <div className="inline-flex items-center gap-2">
-                <span className="hidden text-sm text-white/60 sm:inline">
-                  Style
-                </span>
-                <div className="inline-flex overflow-hidden rounded-full border border-white/15 text-xs sm:text-sm">
-                  {(
-                    [
-                      ['plain', 'Plain'],
-                      ['flair', 'Flair'],
-                      ['art', 'Album art'],
-                    ] as const
-                  ).map(([value, label]) => (
-                    <button
-                      key={value}
-                      type="button"
-                      onClick={() => setCardStyle(value)}
-                      className={`px-3 py-1.5 font-semibold transition-colors ${
-                        cardStyle === value
-                          ? 'bg-party-pink text-night'
-                          : 'text-white/60 hover:bg-white/5'
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
+              {(
+                [
+                  ['Front', frontStyle, setFrontStyle],
+                  ['Back', backStyle, setBackStyle],
+                ] as const
+              ).map(([label, value, onChange]) => (
+                <div key={label} className="inline-flex items-center gap-2">
+                  <span className="hidden text-sm text-white/60 sm:inline">
+                    {label}
+                  </span>
+                  <div className="inline-flex overflow-hidden rounded-full border border-white/15 text-xs sm:text-sm">
+                    {STYLE_OPTIONS.map(([v, l]) => (
+                      <button
+                        key={v}
+                        type="button"
+                        onClick={() => onChange(v)}
+                        className={`px-3 py-1.5 font-semibold transition-colors ${
+                          value === v
+                            ? 'bg-party-pink text-night'
+                            : 'text-white/60 hover:bg-white/5'
+                        }`}
+                      >
+                        {l}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
+              ))}
               <label className="inline-flex cursor-pointer select-none items-center gap-2">
                 <span className="text-sm text-white/60">Portrait</span>
                 <button
@@ -260,20 +371,83 @@ export function GeneratePage({ authError }: GeneratePageProps) {
                   ))}
                 </div>
               </div>
+              <div className="inline-flex items-center gap-2">
+                <span className="hidden text-sm text-white/60 sm:inline">
+                  Songs
+                </span>
+                <input
+                  type="number"
+                  min={1}
+                  max={songs.length}
+                  value={effectiveLimit}
+                  onChange={(e) => {
+                    const n = Number(e.target.value);
+                    setSongLimit(
+                      Number.isFinite(n)
+                        ? Math.max(1, Math.min(Math.round(n), songs.length))
+                        : songs.length,
+                    );
+                  }}
+                  className="w-16 rounded-full border border-white/15 bg-transparent px-3 py-1.5 text-center text-sm font-semibold text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-party-pink"
+                />
+                <span className="text-xs text-white/40">
+                  of {songs.length}
+                  {fileCount > 1 && (
+                    <span className="text-party-gold">
+                      {' '}
+                      · {fileCount} files
+                    </span>
+                  )}
+                </span>
+              </div>
               <button
                 onClick={handleGeneratePDF}
-                className="btn-party px-4 py-2 text-sm"
+                disabled={generating}
+                className="btn-party px-4 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-60"
               >
-                <FileDown className="h-5 w-5" />
-                <span className="hidden sm:inline">Generate PDF</span>
-                <span className="sm:hidden">PDF</span>
+                {generating ? (
+                  <Loader2 className="h-5 w-5 animate-spin" />
+                ) : (
+                  <FileDown className="h-5 w-5" />
+                )}
+                <span className="hidden sm:inline">
+                  {generating
+                    ? `Generating…${fileCount > 1 ? ` (${fileCount} files)` : ''}`
+                    : `Generate PDF${fileCount > 1 ? ` (${fileCount})` : ''}`}
+                </span>
+                <span className="sm:hidden">{generating ? '…' : 'PDF'}</span>
               </button>
             </div>
           </div>
 
-          {cardStyle === 'art' && albumArts.length > 0 && (
+          {importError && (
+            <div className="mb-4 rounded-lg border border-party-pink/40 bg-party-pink/10 px-3 py-2 text-xs text-party-pink sm:text-sm">
+              Couldn't load that playlist: {importError}. Showing your previous
+              deck instead.
+            </div>
+          )}
+
+          {pdfError && (
+            <div className="mb-4 rounded-lg border border-party-pink/40 bg-party-pink/10 px-3 py-2 text-xs text-party-pink sm:text-sm">
+              {pdfError}
+            </div>
+          )}
+
+          {(effectiveLimit < songs.length ||
+            effectiveLimit > SONGS_PER_PDF) && (
+            <div className="mb-4 rounded-lg border border-party-gold/30 bg-party-gold/5 px-3 py-2 text-xs text-party-gold sm:text-sm">
+              {effectiveLimit < songs.length &&
+                `Only the first ${effectiveLimit} of ${songs.length} tracks will be included. `}
+              {effectiveLimit > SONGS_PER_PDF &&
+                `This downloads ${Math.ceil(
+                  effectiveLimit / SONGS_PER_PDF,
+                )} PDFs of up to ${SONGS_PER_PDF} tracks each — the rules leaflet is on the first one. Allow multiple downloads if your browser asks.`}
+            </div>
+          )}
+
+          {backStyle === 'art' && albumArts.length > 0 && (
             <div className="mb-6 flex flex-col gap-6 border-t border-white/10 pt-4 sm:flex-row sm:items-start">
-              <div className="flex-1 space-y-4">
+              <div className="min-w-0 flex-1 space-y-4">
                 <div>
                   <p className="mb-3 text-sm text-white/60">
                     QR-side background{' '}

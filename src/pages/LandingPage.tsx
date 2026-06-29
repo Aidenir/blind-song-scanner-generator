@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom';
-import { FileDown, QrCode, Disc3 } from 'lucide-react';
+import { FileDown, QrCode, Disc3, ListMusic } from 'lucide-react';
+import { CURATED_PLAYLISTS } from '../data/curatedPlaylists';
 
 export function LandingPage() {
   return (
@@ -69,6 +70,41 @@ export function LandingPage() {
               Open the player →
             </span>
           </Link>
+        </div>
+
+        <div className="mt-16 text-left">
+          <div className="flex items-center justify-center gap-2 text-center">
+            <ListMusic className="h-5 w-5 text-party-gold" />
+            <h2 className="font-display text-xl font-bold uppercase tracking-wide text-white sm:text-2xl">
+              Start with a curated deck
+            </h2>
+          </div>
+          <p className="mt-2 text-center text-sm text-white/50">
+            Skip the search — tap a playlist and we'll load it into the
+            generator for you.
+          </p>
+
+          <div className="mt-7 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {CURATED_PLAYLISTS.map((playlist) => (
+              <Link
+                key={playlist.url}
+                to={`/generate?playlist=${encodeURIComponent(playlist.url)}`}
+                className="surface group flex items-center gap-4 p-4 transition-all hover:-translate-y-0.5 hover:border-party-gold/50 hover:shadow-glow"
+              >
+                <span className="flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-xl bg-party-gold/15 text-party-gold transition-colors group-hover:bg-party-gold/25">
+                  <Disc3 className="h-6 w-6" />
+                </span>
+                <span className="min-w-0">
+                  <span className="block truncate font-display font-bold text-white">
+                    {playlist.name}
+                  </span>
+                  <span className="block truncate text-xs text-white/50">
+                    {playlist.blurb}
+                  </span>
+                </span>
+              </Link>
+            ))}
+          </div>
         </div>
 
         <p className="mt-12 text-xs text-white/40">

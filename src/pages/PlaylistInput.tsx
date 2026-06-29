@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
+import { Disc3 } from 'lucide-react';
 import { extractPlaylistId, fetchPlaylist } from '../utils/spotify';
+import { CURATED_PLAYLISTS } from '../data/curatedPlaylists';
 import type { Song } from '../types';
 import cards from '../assets/cards.jpeg';
 
@@ -9,6 +11,10 @@ interface PlaylistInputProps {
   isConnected: boolean;
   onConnect: () => void;
   authError: string | null;
+  // Pre-fill the URL field — used when a curated-deck auto-import fails and we
+  // fall back to the manual form with the same playlist already typed in.
+  initialUrl?: string;
+  initialError?: string | null;
 }
 
 export function PlaylistInput({
@@ -16,10 +22,12 @@ export function PlaylistInput({
   isConnected,
   onConnect,
   authError,
+  initialUrl = '',
+  initialError = null,
 }: PlaylistInputProps) {
-  const [playlistUrl, setPlaylistUrl] = useState('');
+  const [playlistUrl, setPlaylistUrl] = useState(initialUrl);
   const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(initialError);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -123,6 +131,33 @@ export function PlaylistInput({
               <li>• Spotify URI (spotify:playlist:...)</li>
               <li>• Playlist ID</li>
             </ul>
+          </div>
+        </div>
+
+        <div className="mt-8">
+          <p className="text-center text-xs uppercase tracking-widest text-white/40">
+            Or start with a curated deck
+          </p>
+          <div className="mt-4 space-y-2">
+            {CURATED_PLAYLISTS.map((playlist) => (
+              <Link
+                key={playlist.url}
+                to={`/generate?playlist=${encodeURIComponent(playlist.url)}`}
+                className="surface group flex items-center gap-3 px-4 py-3 transition-all hover:-translate-y-0.5 hover:border-party-gold/50 hover:shadow-glow"
+              >
+                <span className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-lg bg-party-gold/15 text-party-gold transition-colors group-hover:bg-party-gold/25">
+                  <Disc3 className="h-5 w-5" />
+                </span>
+                <span className="min-w-0">
+                  <span className="block truncate text-sm font-bold text-white">
+                    {playlist.name}
+                  </span>
+                  <span className="block truncate text-xs text-white/50">
+                    {playlist.blurb}
+                  </span>
+                </span>
+              </Link>
+            ))}
           </div>
         </div>
 

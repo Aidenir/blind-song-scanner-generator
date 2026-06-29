@@ -84,8 +84,10 @@ function getCardLayout(
 }
 
 export interface GeneratePDFOptions {
-  // Visual treatment of the cards (see CardStyle).
-  cardStyle?: CardStyle;
+  // Visual treatment of the song-info fronts (see CardStyle).
+  frontStyle?: CardStyle;
+  // Visual treatment of the QR backs (see CardStyle).
+  backStyle?: CardStyle;
   // Playlist name shown on the rules cover page.
   playlistName?: string;
   // When true, cards are portrait rectangles instead of squares.
@@ -97,6 +99,9 @@ export interface GeneratePDFOptions {
   backdropArtUrl?: string;
   // Blur radius (px) applied to the QR-side backdrop (art style only).
   backdropBlur?: number;
+  // Whether to render the fold-down instruction leaflet on the first sheet.
+  // Large playlists are split across several PDFs; only the first carries it.
+  includeLeaflet?: boolean;
 }
 
 // Rules adapted from the official Hitster v3 how-to-play, rebranded to this
@@ -247,7 +252,7 @@ function drawCoverPanel(
   if (coverArt.length > 0) {
     for (let c = 0; c < cells; c++) {
       const art = coverArt[c % coverArt.length];
-      pdf.addImage(art, 'PNG', x + c * cw, cy, cw + 0.02, cw + 0.02);
+      pdf.addImage(art, 'JPEG', x + c * cw, cy, cw + 0.02, cw + 0.02);
     }
   } else {
     pdf.setFillColor(18, 18, 18);
@@ -446,7 +451,17 @@ function drawFrontTile(
   // Album art background behind a light translucent white scrim so the art
   // shows through while the outlined white text stays readable.
   if (hasArt) {
-    pdf.addImage(artDataUrl!, 'PNG', x, y, cardW, cardH);
+    // Alias by source URL so songs sharing an album embed the art only once.
+    pdf.addImage(
+      artDataUrl!,
+      'JPEG',
+      x,
+      y,
+      cardW,
+      cardH,
+      song.albumArtUrl,
+      'FAST',
+    );
     pdf.setGState(new GState({ opacity: 0.15 }));
     pdf.setFillColor(255, 255, 255);
     pdf.rect(x, y, cardW, cardH, 'F');
@@ -536,7 +551,17 @@ async function drawQrBackPage(
       // Full-bleed blurred album backdrop, muted with a dark scrim.
       pdf.setFillColor(20, 20, 26);
       pdf.rect(backX, backY, cardW, cardH, 'F');
-      pdf.addImage(backdrop, 'PNG', backX, backY, cardW, cardH);
+      // One alias for the single backdrop so it is embedded once, not per tile.
+      pdf.addImage(
+        backdrop,
+        'JPEG',
+        backX,
+        backY,
+        cardW,
+        cardH,
+        'qr-backdrop',
+        'FAST',
+      );
       pdf.setGState(new GState({ opacity: 0.32 }));
       pdf.setFillColor(0, 0, 0);
       pdf.rect(backX, backY, cardW, cardH, 'F');
@@ -623,37 +648,43 @@ export async function generatePDF(
   options: GeneratePDFOptions = {},
 ) {
   const {
-    cardStyle = 'plain',
+    frontStyle = 'plain',
+    backStyle = 'plain',
     playlistName = '',
     portrait = false,
     paperSize = 'a4',
     backdropArtUrl,
     backdropBlur = 12,
+    includeLeaflet = true,
   } = options;
   const paper = PAPER[paperSize];
   const layout = getCardLayout(portrait, paper.width, paper.height);
   const albumArtCache =
-    cardStyle === 'art'
+    frontStyle === 'art'
       ? await buildAlbumArtCache(songs, layout.cardW / layout.cardH)
       : new Map<string, string>();
-  // Sharp album art for the leaflet cover collage (always shown on the leaflet).
-  const coverArt = await buildArtSet(songs, 10, (u) =>
-    createAlbumArtDataUrl(u),
-  );
+  // Sharp album art for the leaflet cover collage (only built when the leaflet
+  // is rendered — later parts of a split playlist skip it).
+  const coverArt = includeLeaflet
+    ? await buildArtSet(songs, 10, (u) => createAlbumArtDataUrl(u))
+    : [];
   // A single blurred cover for the QR-back backdrop — only for the art style.
   // Uses the chosen album art, falling back to the first track's cover.
   const backdropSource =
     backdropArtUrl ?? songs.find((s) => s.albumArtUrl)?.albumArtUrl;
   const backdrop =
-    cardStyle === 'art' && backdropSource
+    backStyle === 'art' && backdropSource
       ? await createBlurredArtDataUrl(
           backdropSource,
           layout.cardW / layout.cardH,
           backdropBlur,
         ).catch(() => null)
       : null;
-  // Branded app QR for the cover; null if it fails to rasterize.
-  const appQr = await rasterizeToPng(appQrUrl, 1).catch(() => null);
+  // Branded app QR for the cover; null if it fails to rasterize or there is no
+  // leaflet on this part.
+  const appQr = includeLeaflet
+    ? await rasterizeToPng(appQrUrl, 1).catch(() => null)
+    : null;
 
   const pdf = new jsPDF({
     putOnlyUsedFonts: true,
@@ -667,10 +698,13 @@ export async function generatePDF(
 
   // Fold-down instruction leaflet on the first sheet. Its blank back keeps the
   // tiles aligned for double-sided printing — tile fronts stay on odd pages and
-  // their QR backs on even pages.
-  renderLeaflet(pdf, playlistName, paper, layout, coverArt, appQr);
-  pdf.addPage(); // blank back of the leaflet sheet
-  pdf.addPage(); // song tiles begin on a fresh sheet
+  // their QR backs on even pages. Skipped on later parts of a split playlist,
+  // where the tiles simply start on page 1 (which is still an odd front page).
+  if (includeLeaflet) {
+    renderLeaflet(pdf, playlistName, paper, layout, coverArt, appQr);
+    pdf.addPage(); // blank back of the leaflet sheet
+    pdf.addPage(); // song tiles begin on a fresh sheet
+  }
 
   const { cardW, cardH, cols, marginX, marginY, perPage } = layout;
 
@@ -694,7 +728,7 @@ export async function generatePDF(
     const artDataUrl = songs[i].albumArtUrl
       ? albumArtCache.get(songs[i].albumArtUrl!)
       : undefined;
-    drawFrontTile(pdf, songs[i], x, y, layout, cardStyle, artDataUrl);
+    drawFrontTile(pdf, songs[i], x, y, layout, frontStyle, artDataUrl);
 
     // Once a front page is full, lay out the matching page of QR backs.
     if (positionOnPage === perPage - 1) {
@@ -704,7 +738,7 @@ export async function generatePDF(
         songs,
         i - positionOnPage,
         layout,
-        cardStyle,
+        backStyle,
         backdrop,
       );
     }
@@ -714,7 +748,7 @@ export async function generatePDF(
   if (songs.length % perPage !== 0) {
     pdf.addPage();
     const startIndex = Math.floor((songs.length - 1) / perPage) * perPage;
-    await drawQrBackPage(pdf, songs, startIndex, layout, cardStyle, backdrop);
+    await drawQrBackPage(pdf, songs, startIndex, layout, backStyle, backdrop);
   }
 
   drawFooter(pdf, paper.width, paper.height); // footer on the final back page

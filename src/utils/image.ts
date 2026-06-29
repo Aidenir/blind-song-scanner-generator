@@ -7,6 +7,8 @@ const POSTERIZE_LEVELS = 4; // colour bands per channel; lower = more graphic
 const VIGNETTE_OPACITY = 0.8; // darkness at the very edge of the tile
 const SCANLINE_COUNT = 48; // number of CRT scanlines across the tile
 const SCANLINE_OPACITY = 0.3; // darkness of each scanline
+const JPEG_QUALITY = 0.82; // album-art tile encoding quality (0-1)
+const BLURRED_JPEG_QUALITY = 0.6; // blurred backdrop quality — blur hides artifacts
 
 function loadImage(url: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
@@ -135,7 +137,9 @@ export async function createAlbumArtDataUrl(
     ctx.fillRect(0, Math.round(lineY), outW, lineHeight);
   }
 
-  return out.toDataURL('image/png');
+  // JPEG rather than PNG: this is a photo (gradients, scanlines), so JPEG is
+  // far smaller and keeps the printed PDF a sensible size.
+  return out.toDataURL('image/jpeg', JPEG_QUALITY);
 }
 
 /**
@@ -180,5 +184,7 @@ export async function createBlurredArtDataUrl(
   ctx.drawImage(img, sx, sy, cropW, cropH, -o, -o, outW + 2 * o, outH + 2 * o);
   ctx.filter = 'none';
 
-  return out.toDataURL('image/png');
+  // A heavily blurred image is extremely compressible, so a lower JPEG quality
+  // is visually indistinguishable here and keeps the file tiny.
+  return out.toDataURL('image/jpeg', BLURRED_JPEG_QUALITY);
 }

@@ -90,7 +90,12 @@ export async function redirectToSpotifyLogin(): Promise<void> {
 
   localStorage.setItem(CODE_VERIFIER_KEY, verifier);
   localStorage.setItem(STATE_KEY, state);
-  localStorage.setItem(RETURN_TO_KEY, window.location.pathname);
+  // Keep the query string too (e.g. ?playlist=...) so a curated-deck import
+  // resumes on the same page after the OAuth round-trip.
+  localStorage.setItem(
+    RETURN_TO_KEY,
+    window.location.pathname + window.location.search,
+  );
 
   const params = new URLSearchParams({
     response_type: 'code',
