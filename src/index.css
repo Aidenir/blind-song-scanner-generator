@@ -1,3 +1,67 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+@layer base {
+  body {
+    @apply bg-nightdark text-white font-body antialiased;
+    min-height: 100vh;
+    background-image:
+      radial-gradient(
+        50rem 50rem at 12% -10%,
+        rgba(255, 46, 151, 0.22),
+        transparent 60%
+      ),
+      radial-gradient(
+        45rem 45rem at 95% 8%,
+        rgba(25, 227, 255, 0.16),
+        transparent 60%
+      ),
+      radial-gradient(
+        55rem 55rem at 70% 110%,
+        rgba(255, 122, 0, 0.18),
+        transparent 60%
+      );
+    background-attachment: fixed;
+  }
+
+  /* Fine film grain so flat areas have texture, never dead-flat color. */
+  body::before {
+    content: '';
+    position: fixed;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    opacity: 0.05;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  }
+
+  /* Keep app content above the grain layer. */
+  #root {
+    position: relative;
+    z-index: 1;
+  }
+}
+
+@layer components {
+  .gradient-text {
+    @apply bg-party-grad bg-clip-text text-transparent;
+  }
+
+  .btn-party {
+    @apply inline-flex items-center justify-center gap-2 rounded-full bg-party-grad px-6 py-3
+      font-display font-bold text-night shadow-glow transition-transform
+      hover:scale-[1.04] active:scale-95 focus:outline-none focus-visible:ring-2
+      focus-visible:ring-party-pink focus-visible:ring-offset-2 focus-visible:ring-offset-nightdark;
+  }
+
+  .btn-ghost {
+    @apply inline-flex items-center justify-center gap-2 rounded-full border border-white/15
+      bg-white/5 px-5 py-2.5 font-semibold text-white/80 transition-colors
+      hover:border-party-pink/60 hover:text-white;
+  }
+
+  .surface {
+    @apply rounded-3xl border border-white/10 bg-white/[0.05] backdrop-blur-md;
+  }
+}

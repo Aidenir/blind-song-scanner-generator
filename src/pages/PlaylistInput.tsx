@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { extractPlaylistId, fetchPlaylist } from '../utils/spotify';
 import type { Song } from '../types';
 import cards from '../assets/cards.jpeg';
@@ -40,120 +41,100 @@ export function PlaylistInput({
   };
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-[#1DB954]/10 via-white to-[#1DB954]/5 py-4 sm:py-8 px-3 sm:px-6 lg:px-8">
-      <div className="w-full max-w-md mx-auto">
-        <div className="text-center mb-6">
-          <h1 className="text-2xl sm:text-3xl font-bold text-[#1ed760]">
+    <div className="min-h-screen px-4 py-10 sm:py-16">
+      <div className="mx-auto w-full max-w-md">
+        <div className="mb-8 text-center">
+          <h1 className="gradient-text font-display text-3xl font-black uppercase tracking-tight sm:text-4xl">
             Blind Song Scanner
           </h1>
-          <h2 className="mt-2 text-2xl sm:text-2xl font-bold text-gray-600">
-            Generator
-          </h2>
+          <p className="mt-1 text-sm uppercase tracking-[0.3em] text-white/50">
+            Card Generator
+          </p>
+          <Link
+            to="/"
+            className="mt-2 inline-block text-xs text-white/40 transition-colors hover:text-party-pink"
+          >
+            ← Home
+          </Link>
+        </div>
+
+        <div className="surface px-5 py-6 sm:px-6">
+          <p className="mb-5 text-sm text-white/70">
+            Paste a Spotify playlist and we'll turn it into printable song cards
+            — artist, title and year on the front, a QR code on the back.
+          </p>
+
+          {!isConnected ? (
+            <div className="space-y-3">
+              <button
+                type="button"
+                onClick={onConnect}
+                className="btn-party w-full"
+              >
+                Connect Spotify
+              </button>
+              <p className="text-center text-xs text-white/50">
+                Connect once to import your playlists.
+              </p>
+              {authError && (
+                <p className="text-center text-sm text-party-pink">
+                  {authError}
+                </p>
+              )}
+            </div>
+          ) : (
+            <form onSubmit={handleSubmit} className="space-y-5">
+              <div>
+                <label
+                  htmlFor="playlist"
+                  className="block text-sm font-semibold text-white/80"
+                >
+                  Playlist URL
+                </label>
+                <input
+                  id="playlist"
+                  type="text"
+                  value={playlistUrl}
+                  onChange={(e) => setPlaylistUrl(e.target.value)}
+                  placeholder="spotify:playlist:... or URL"
+                  className="mt-2 block w-full rounded-xl border border-white/15 bg-white/5 px-3 py-2.5 text-sm text-white placeholder-white/30 focus:border-party-pink focus:outline-none focus:ring-1 focus:ring-party-pink"
+                />
+                {error && (
+                  <p className="mt-2 text-sm text-party-pink">{error}</p>
+                )}
+              </div>
+
+              <button
+                type="submit"
+                disabled={isLoading || !playlistUrl.trim()}
+                className="btn-party w-full disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:scale-100"
+              >
+                {isLoading ? 'Loading…' : 'Import playlist'}
+              </button>
+            </form>
+          )}
+
+          <div className="mt-6 border-t border-white/10 pt-4">
+            <p className="text-xs uppercase tracking-widest text-white/40">
+              Supported formats
+            </p>
+            <ul className="mt-3 space-y-1 text-xs text-white/50">
+              <li>• Spotify URL (https://open.spotify.com/playlist/...)</li>
+              <li>• Spotify URI (spotify:playlist:...)</li>
+              <li>• Playlist ID</li>
+            </ul>
+          </div>
         </div>
 
         <div className="mt-8">
-          <div className="rounded-lg bg-white shadow-lg px-4 sm:px-6 py-3 sm:py-4">
-            <p className="mb-4 text-sm text-gray-600 text-justify">
-              Enter a Spotify playlist URL to generate printable song tiles. The
-              tiles will have the artist, title and year on one side. On the
-              other side, a QR code referring to the Spotify track.
-            </p>
-            <p className="mb-4 text-sm text-gray-600">
-              Got here by accident?{' '}
-              <a
-                className="text-[#1DB954] font-bold hover:text-[#1ed760]"
-                href="https://www.blindsongscanner.com"
-              >
-                Read more here
-              </a>
-              .
-            </p>
-            {!isConnected ? (
-              <div className="space-y-3">
-                <button
-                  type="button"
-                  onClick={onConnect}
-                  className="w-full flex justify-center py-2 px-4 border border-transparent rounded-md shadow-sm text-xs sm:text-sm font-medium text-white bg-[#1DB954] hover:bg-[#1ed760] focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-[#1DB954] transition-colors"
-                >
-                  Connect to Spotify
-                </button>
-                <p className="text-xs text-gray-500 text-center">
-                  Sign in with Spotify to import a playlist.
-                </p>
-                {authError && (
-                  <p className="text-xs sm:text-sm text-red-600 text-center">
-                    {authError}
-                  </p>
-                )}
-              </div>
-            ) : (
-              <form onSubmit={handleSubmit} className="space-y-6">
-                <div>
-                  <label
-                    htmlFor="playlist"
-                    className="block text-sm font-medium text-gray-700"
-                  >
-                    Playlist URL
-                  </label>
-                  <div className="mt-1">
-                    <input
-                      id="playlist"
-                      type="text"
-                      value={playlistUrl}
-                      onChange={(e) => setPlaylistUrl(e.target.value)}
-                      placeholder="spotify:playlist:... or URL"
-                      className="appearance-none block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm placeholder-gray-400 focus:outline-none focus:ring-[#1DB954] focus:border-[#1DB954] text-xs sm:text-sm"
-                    />
-                  </div>
-                  {error && (
-                    <p className="mt-2 text-xs sm:text-sm text-red-600">
-                      {error}
-                    </p>
-                  )}
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={isLoading || !playlistUrl.trim()}
-                  className="w-full flex justify-center py-2 px-4 border border-transparent rounded-md shadow-sm text-xs sm:text-sm font-medium text-white bg-[#1DB954] hover:bg-[#1ed760] focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-[#1DB954] disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-                >
-                  {isLoading ? 'Loading...' : 'Import Playlist'}
-                </button>
-              </form>
-            )}
-
-            <div className="mt-4 sm:mt-6">
-              <div className="relative">
-                <div className="absolute inset-0 flex items-center">
-                  <div className="w-full border-t border-gray-300" />
-                </div>
-                <div className="relative flex justify-center text-sm">
-                  <span className="px-2 bg-white text-xs sm:text-sm text-gray-500">
-                    Supported formats
-                  </span>
-                </div>
-              </div>
-
-              <div className="mt-4 sm:mt-6">
-                <ul className="text-xs text-gray-500 space-y-1 sm:space-y-2">
-                  <li>• Spotify URL (https://open.spotify.com/playlist/...)</li>
-                  <li>• Spotify URI (spotify:playlist:...)</li>
-                  <li>• Playlist ID</li>
-                </ul>
-              </div>
-            </div>
-          </div>
-
-          <div className="mt-8">
-            <img
-              src={cards}
-              alt="Example of printed song tiles with QR codes"
-              className="w-full max-w-lg mx-auto rounded-lg shadow-lg"
-            />
-            <p className="text-center text-xs text-gray-500 mt-2">
-              Examples of printed song tiles with QR codes on the back
-            </p>
-          </div>
+          <img
+            src={cards}
+            alt="Example of printed song cards with QR codes"
+            className="mx-auto w-full max-w-lg rounded-2xl border border-white/10 shadow-glow"
+          />
+          <p className="mt-3 text-center text-xs text-white/40">
+            Printed song cards with QR codes on the back
+          </p>
         </div>
       </div>
     </div>

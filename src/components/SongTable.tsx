@@ -4,7 +4,7 @@ import { Pencil, AlertCircle } from 'lucide-react';
 
 const TEXT_LENGTH_LIMIT = 65;
 
-interface TextInputWithWarningProps extends YearInputProps {
+interface TextInputWithWarningProps {
   value: string;
   onChange: (value: string) => void;
   isLong: boolean;
@@ -16,24 +16,26 @@ const TextInputWithWarning: React.FC<TextInputWithWarningProps> = ({
   isLong,
 }) => {
   return (
-    <div className="flex items-center w-full">
+    <div className="flex w-full items-center">
       <input
         type="text"
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        className={`block w-full px-2 py-1 text-xs sm:text-sm border-gray-300 rounded-md focus:ring-blue-500 focus:border-blue-500 ${
-          isLong ? 'bg-amber-50 border-amber-200' : ''
+        className={`block w-full rounded-lg border px-2 py-1.5 text-xs text-white placeholder-white/30 focus:outline-none focus:ring-1 sm:text-sm ${
+          isLong
+            ? 'border-party-gold/40 bg-party-gold/10 focus:border-party-gold focus:ring-party-gold'
+            : 'border-white/10 bg-white/5 focus:border-party-pink focus:ring-party-pink'
         }`}
       />
       {isLong && (
-        <div className="relative group ml-2">
-          <AlertCircle className="w-4 h-4 text-amber-500" />
-          <div className="absolute left-1/2 -translate-x-1/2 bottom-full mb-2 px-3 py-2 bg-white rounded-lg shadow-lg border border-gray-200 text-xs sm:text-sm text-gray-600 whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-200 z-10">
-            Text is too long and may not fit well in the tile
+        <div className="group relative ml-2">
+          <AlertCircle className="h-4 w-4 text-party-gold" />
+          <div className="surface absolute bottom-full left-1/2 z-10 mb-2 -translate-x-1/2 whitespace-nowrap px-3 py-2 text-xs text-white/70 opacity-0 transition-opacity duration-200 group-hover:opacity-100">
+            Text is long and may not fit on the card
           </div>
         </div>
       )}
-      <Pencil className="w-4 h-4 ml-2 text-gray-400" />
+      <Pencil className="ml-2 h-4 w-4 text-white/30" />
     </div>
   );
 };
@@ -45,41 +47,41 @@ interface SongTableProps {
 
 export const SongTable: React.FC<SongTableProps> = ({ songs, onEdit }) => {
   return (
-    <div className="overflow-x-auto -mx-3 sm:mx-0">
-      <table className="min-w-full bg-white shadow-md rounded-lg table-fixed">
-        <thead className="bg-gray-100">
-          <tr>
-            <th className="w-5/12 px-2 sm:px-6 py-2 sm:py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+    <div className="-mx-3 overflow-x-auto sm:mx-0">
+      <table className="min-w-full table-fixed">
+        <thead>
+          <tr className="border-b border-white/10">
+            <th className="w-5/12 px-2 py-3 text-left text-xs font-semibold uppercase tracking-wider text-white/50 sm:px-4">
               Title
             </th>
-            <th className="w-5/12 px-2 sm:px-6 py-2 sm:py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+            <th className="w-5/12 px-2 py-3 text-left text-xs font-semibold uppercase tracking-wider text-white/50 sm:px-4">
               Artist
             </th>
-            <th className="w-2/12 px-2 sm:px-6 py-2 sm:py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+            <th className="w-2/12 px-2 py-3 text-left text-xs font-semibold uppercase tracking-wider text-white/50 sm:px-4">
               Year
             </th>
           </tr>
         </thead>
-        <tbody className="divide-y divide-gray-200">
+        <tbody className="divide-y divide-white/5">
           {songs.map((song, index) => (
-            <tr key={index} className="hover:bg-gray-50">
-              <td className="px-2 sm:px-6 py-2 sm:py-4">
+            <tr key={index} className="transition-colors hover:bg-white/5">
+              <td className="px-2 py-2 sm:px-4 sm:py-3">
                 <TextInputWithWarning
                   value={song.title}
                   onChange={(value) => onEdit(index, 'title', value)}
                   isLong={song.title.length > TEXT_LENGTH_LIMIT}
                 />
               </td>
-              <td className="px-2 sm:px-6 py-2 sm:py-4">
+              <td className="px-2 py-2 sm:px-4 sm:py-3">
                 <TextInputWithWarning
                   value={song.artist}
                   onChange={(value) => onEdit(index, 'artist', value)}
                   isLong={song.artist.length > TEXT_LENGTH_LIMIT}
                 />
               </td>
-              <td className="px-2 sm:px-6 py-2 sm:py-4">
+              <td className="px-2 py-2 sm:px-4 sm:py-3">
                 <TextInputWithWarning
-                  value={song.year}
+                  value={String(song.year ?? '')}
                   onChange={(value) => onEdit(index, 'year', value)}
                   isLong={false}
                 />

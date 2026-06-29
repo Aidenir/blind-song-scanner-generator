@@ -13,6 +13,15 @@ const REFRESH_TOKEN_KEY = 'spotify_refresh_token';
 const EXPIRES_AT_KEY = 'spotify_expires_at';
 const CODE_VERIFIER_KEY = 'spotify_code_verifier';
 const STATE_KEY = 'spotify_auth_state';
+const RETURN_TO_KEY = 'spotify_return_to';
+
+// Path to return to after the OAuth round-trip (the redirect URI is a single
+// fixed page, so we remember where login started). Consumed once.
+export function takeReturnTo(): string | null {
+  const value = localStorage.getItem(RETURN_TO_KEY);
+  localStorage.removeItem(RETURN_TO_KEY);
+  return value;
+}
 
 // Refresh slightly before the token actually expires to avoid edge-of-expiry
 // 401s.
@@ -81,6 +90,7 @@ export async function redirectToSpotifyLogin(): Promise<void> {
 
   localStorage.setItem(CODE_VERIFIER_KEY, verifier);
   localStorage.setItem(STATE_KEY, state);
+  localStorage.setItem(RETURN_TO_KEY, window.location.pathname);
 
   const params = new URLSearchParams({
     response_type: 'code',

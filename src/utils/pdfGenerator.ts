@@ -15,6 +15,20 @@ const MARGIN_CM = 1.5;
 const SPACING_CM = 0;
 export type PaperSize = 'a4' | 'letter';
 
+// How much decoration the cards get:
+// - plain: white cards, just text + QR (least ink)
+// - flair: white cards with colourful disco corner-brackets on both sides
+// - art:   full posterised album-art fronts and a blurred album backdrop
+export type CardStyle = 'plain' | 'flair' | 'art';
+
+// Disco corner-bracket colours (pink, orange, gold, cyan).
+const BRACKET_COLORS: [number, number, number][] = [
+  [255, 46, 151],
+  [255, 122, 0],
+  [255, 210, 63],
+  [25, 227, 255],
+];
+
 // Page dimensions in cm and the matching jsPDF format string.
 const PAPER: Record<
   PaperSize,
@@ -70,9 +84,8 @@ function getCardLayout(
 }
 
 export interface GeneratePDFOptions {
-  // When true, each front tile gets the song's album art as a background
-  // behind the title, artist and year.
-  useAlbumArt?: boolean;
+  // Visual treatment of the cards (see CardStyle).
+  cardStyle?: CardStyle;
   // Playlist name shown on the rules cover page.
   playlistName?: string;
   // When true, cards are portrait rectangles instead of squares.
@@ -261,7 +274,10 @@ function drawCoverPanel(
   pdf.setFontSize(7.5);
   pdf.setTextColor(70);
   pdf.text(
-    pdf.splitTextToSize('Listen, guess the year, build your timeline.', w - 0.6),
+    pdf.splitTextToSize(
+      'Listen, guess the year, build your timeline.',
+      w - 0.6,
+    ),
     x + w / 2,
     cy,
     { align: 'center', baseline: 'top' },
@@ -374,6 +390,36 @@ function drawFooter(pdf: jsPDF, pageWidth: number, pageHeight: number) {
   pdf.setTextColor(0);
 }
 
+// Short L-shaped colour brackets in each corner — cheap-ink "flair".
+function drawCornerBrackets(
+  pdf: jsPDF,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+) {
+  const inset = 0.4;
+  const len = Math.min(1, w * 0.18);
+  pdf.setLineWidth(0.12);
+  const [pink, orange, gold, cyan] = BRACKET_COLORS;
+
+  pdf.setDrawColor(pink[0], pink[1], pink[2]); // top-left
+  pdf.line(x + inset, y + inset, x + inset + len, y + inset);
+  pdf.line(x + inset, y + inset, x + inset, y + inset + len);
+
+  pdf.setDrawColor(orange[0], orange[1], orange[2]); // top-right
+  pdf.line(x + w - inset - len, y + inset, x + w - inset, y + inset);
+  pdf.line(x + w - inset, y + inset, x + w - inset, y + inset + len);
+
+  pdf.setDrawColor(cyan[0], cyan[1], cyan[2]); // bottom-left
+  pdf.line(x + inset, y + h - inset - len, x + inset, y + h - inset);
+  pdf.line(x + inset, y + h - inset, x + inset + len, y + h - inset);
+
+  pdf.setDrawColor(gold[0], gold[1], gold[2]); // bottom-right
+  pdf.line(x + w - inset, y + h - inset - len, x + w - inset, y + h - inset);
+  pdf.line(x + w - inset - len, y + h - inset, x + w - inset, y + h - inset);
+}
+
 // Draws a single song card (front side) at the given position.
 function drawFrontTile(
   pdf: jsPDF,
@@ -381,21 +427,28 @@ function drawFrontTile(
   x: number,
   y: number,
   layout: CardLayout,
+  style: CardStyle,
   artDataUrl: string | undefined,
 ) {
   const { cardW, cardH } = layout;
   const centerX = x + cardW / 2;
+  const hasArt = style === 'art' && !!artDataUrl;
 
   // Album art background behind a light translucent white scrim so the art
   // shows through while the outlined white text stays readable.
-  if (artDataUrl) {
-    pdf.addImage(artDataUrl, 'PNG', x, y, cardW, cardH);
+  if (hasArt) {
+    pdf.addImage(artDataUrl!, 'PNG', x, y, cardW, cardH);
     pdf.setGState(new GState({ opacity: 0.15 }));
     pdf.setFillColor(255, 255, 255);
     pdf.rect(x, y, cardW, cardH, 'F');
     pdf.setGState(new GState({ opacity: 1 }));
   }
 
+  if (style === 'flair') {
+    drawCornerBrackets(pdf, x, y, cardW, cardH);
+  }
+
+  // Cut border.
   pdf.setLineWidth(0.01);
   pdf.setDrawColor(0);
   pdf.rect(x, y, cardW, cardH);
@@ -404,26 +457,40 @@ function drawFrontTile(
   const textOptions = {
     maxWidth: cardW - 0.5,
     align: 'center' as const,
-    ...(artDataUrl ? { renderingMode: 'fillThenStroke' as const } : {}),
+    ...(hasArt ? { renderingMode: 'fillThenStroke' as const } : {}),
   };
-  if (artDataUrl) {
-    pdf.setTextColor(255, 255, 255);
-    pdf.setDrawColor(0, 0, 0);
-    pdf.setLineWidth(0.02);
-  } else {
-    pdf.setTextColor(0, 0, 0);
-  }
+  const setBodyColor = () => {
+    if (hasArt) {
+      pdf.setTextColor(255, 255, 255);
+      pdf.setDrawColor(0, 0, 0);
+      pdf.setLineWidth(0.02);
+    } else {
+      pdf.setTextColor(0, 0, 0);
+    }
+  };
 
   // Positions are kept as fractions of the card height so they scale between
   // the square and portrait shapes.
   pdf.setFont('helvetica', 'bold');
+  setBodyColor();
   pdf.setFontSize(14);
   pdf.text(song.artist, centerX, y + cardH * (1 / 6), textOptions);
+
+  // Year gets a colour pop in flair mode (still cheap on ink).
+  if (style === 'flair') {
+    pdf.setTextColor(255, 46, 151);
+  }
   pdf.setFontSize(20);
-  pdf.text(String(song.year || ''), centerX, y + cardH * (5.3 / 6), textOptions);
+  pdf.text(
+    String(song.year || ''),
+    centerX,
+    y + cardH * (5.3 / 6),
+    textOptions,
+  );
 
   // Anchor the title just above the year and let wrapped lines grow upward so a
   // long multi-line title never overlaps the year.
+  setBodyColor();
   pdf.setFontSize(16);
   const titleLines = pdf.splitTextToSize(song.title, cardW - 0.5);
   const titleBaselineY =
@@ -438,6 +505,7 @@ async function drawQrBackPage(
   songs: Song[],
   startIndex: number,
   layout: CardLayout,
+  style: CardStyle,
   backdrop: string | null,
 ) {
   const { cardW, cardH, cols, marginX, marginY, perPage } = layout;
@@ -452,32 +520,45 @@ async function drawQrBackPage(
     const backX = marginX + backCol * (cardW + SPACING_CM);
     const backY = marginY + backRow * (cardH + SPACING_CM);
 
-    // Full-bleed blurred album backdrop (same on every card so a deck reads as
-    // one playlist), muted with a dark scrim so the QR and frame stand out.
-    pdf.setFillColor(20, 20, 26);
-    pdf.rect(backX, backY, cardW, cardH, 'F');
-    if (backdrop) {
+    let qrX: number;
+    let qrY: number;
+
+    if (style === 'art' && backdrop) {
+      // Full-bleed blurred album backdrop, muted with a dark scrim.
+      pdf.setFillColor(20, 20, 26);
+      pdf.rect(backX, backY, cardW, cardH, 'F');
       pdf.addImage(backdrop, 'PNG', backX, backY, cardW, cardH);
       pdf.setGState(new GState({ opacity: 0.32 }));
       pdf.setFillColor(0, 0, 0);
       pdf.rect(backX, backY, cardW, cardH, 'F');
       pdf.setGState(new GState({ opacity: 1 }));
+
+      // Mask the artwork outside the frame.
+      const framePad = 0.44;
+      pdf.setFillColor(255, 255, 255);
+      pdf.rect(backX, backY, cardW, framePad, 'F');
+      pdf.rect(backX, backY + cardH - framePad, cardW, framePad, 'F');
+      pdf.rect(backX, backY, framePad, cardH, 'F');
+      pdf.rect(backX + cardW - framePad, backY, framePad, cardH, 'F');
+
+      // White rounded panel for a clean QR quiet zone.
+      const panelSize = qrSize + 0.5;
+      const panelX = backX + (cardW - panelSize) / 2;
+      const panelY = backY + (cardH - panelSize) / 2;
+      pdf.setFillColor(255, 255, 255);
+      pdf.roundedRect(panelX, panelY, panelSize, panelSize, 0.25, 0.25, 'F');
+      qrX = panelX + 0.25;
+      qrY = panelY + 0.25;
+    } else {
+      // White card (ink-saving). Optional disco corner-brackets for flair.
+      pdf.setFillColor(255, 255, 255);
+      pdf.rect(backX, backY, cardW, cardH, 'F');
+      if (style === 'flair') {
+        drawCornerBrackets(pdf, backX, backY, cardW, cardH);
+      }
+      qrX = backX + (cardW - qrSize) / 2;
+      qrY = backY + (cardH - qrSize) / 2;
     }
-
-    // Mask the artwork outside the frame so it only shows within the border.
-    const framePad = 0.44;
-    pdf.setFillColor(255, 255, 255);
-    pdf.rect(backX, backY, cardW, framePad, 'F'); // top
-    pdf.rect(backX, backY + cardH - framePad, cardW, framePad, 'F'); // bottom
-    pdf.rect(backX, backY, framePad, cardH, 'F'); // left
-    pdf.rect(backX + cardW - framePad, backY, framePad, cardH, 'F'); // right
-
-    // White rounded panel so the QR keeps a clean, scannable quiet zone.
-    const panelSize = qrSize + 0.5;
-    const panelX = backX + (cardW - panelSize) / 2;
-    const panelY = backY + (cardH - panelSize) / 2;
-    pdf.setFillColor(255, 255, 255);
-    pdf.roundedRect(panelX, panelY, panelSize, panelSize, 0.25, 0.25, 'F');
 
     try {
       const spotifyUrl = songs[songIndex].spotifyUri.replace(
@@ -488,36 +569,38 @@ async function drawQrBackPage(
         width: qrSize * 28.35, // cm -> points (1 cm = 28.35 points)
         margin: 1,
       });
-      pdf.addImage(qrDataUrl, 'PNG', panelX + 0.25, panelY + 0.25, qrSize, qrSize);
+      pdf.addImage(qrDataUrl, 'PNG', qrX, qrY, qrSize, qrSize);
     } catch (error) {
       console.error('Error generating QR code:', error);
     }
 
-    // Rounded "sticker" frame: a bold green border with a thin white accent.
-    const m = 0.28;
-    pdf.setDrawColor(29, 185, 84);
-    pdf.setLineWidth(0.16);
-    pdf.roundedRect(
-      backX + m,
-      backY + m,
-      cardW - 2 * m,
-      cardH - 2 * m,
-      0.45,
-      0.45,
-      'S',
-    );
-    const m2 = m + 0.16;
-    pdf.setDrawColor(255, 255, 255);
-    pdf.setLineWidth(0.03);
-    pdf.roundedRect(
-      backX + m2,
-      backY + m2,
-      cardW - 2 * m2,
-      cardH - 2 * m2,
-      0.32,
-      0.32,
-      'S',
-    );
+    if (style === 'art') {
+      // Rounded "sticker" frame: a bold green border with a thin white accent.
+      const m = 0.28;
+      pdf.setDrawColor(29, 185, 84);
+      pdf.setLineWidth(0.16);
+      pdf.roundedRect(
+        backX + m,
+        backY + m,
+        cardW - 2 * m,
+        cardH - 2 * m,
+        0.45,
+        0.45,
+        'S',
+      );
+      const m2 = m + 0.16;
+      pdf.setDrawColor(255, 255, 255);
+      pdf.setLineWidth(0.03);
+      pdf.roundedRect(
+        backX + m2,
+        backY + m2,
+        cardW - 2 * m2,
+        cardH - 2 * m2,
+        0.32,
+        0.32,
+        'S',
+      );
+    }
 
     // Thin cut border.
     pdf.setLineWidth(0.01);
@@ -531,28 +614,31 @@ export async function generatePDF(
   options: GeneratePDFOptions = {},
 ) {
   const {
-    useAlbumArt = false,
+    cardStyle = 'plain',
     playlistName = '',
     portrait = false,
     paperSize = 'a4',
   } = options;
   const paper = PAPER[paperSize];
   const layout = getCardLayout(portrait, paper.width, paper.height);
-  const albumArtCache = useAlbumArt
-    ? await buildAlbumArtCache(songs, layout.cardW / layout.cardH)
-    : new Map<string, string>();
-  // Sharp album art for the leaflet cover collage.
-  const coverArt = await buildArtSet(songs, 10, (u) => createAlbumArtDataUrl(u));
-  // A single blurred cover, cropped to the card aspect, used as the QR-back
-  // backdrop (same on every card so a deck reads as one playlist).
+  const albumArtCache =
+    cardStyle === 'art'
+      ? await buildAlbumArtCache(songs, layout.cardW / layout.cardH)
+      : new Map<string, string>();
+  // Sharp album art for the leaflet cover collage (always shown on the leaflet).
+  const coverArt = await buildArtSet(songs, 10, (u) =>
+    createAlbumArtDataUrl(u),
+  );
+  // A single blurred cover for the QR-back backdrop — only for the art style.
   const firstArtUrl = songs.find((s) => s.albumArtUrl)?.albumArtUrl;
-  const backdrop = firstArtUrl
-    ? await createBlurredArtDataUrl(
-        firstArtUrl,
-        layout.cardW / layout.cardH,
-        12,
-      ).catch(() => null)
-    : null;
+  const backdrop =
+    cardStyle === 'art' && firstArtUrl
+      ? await createBlurredArtDataUrl(
+          firstArtUrl,
+          layout.cardW / layout.cardH,
+          12,
+        ).catch(() => null)
+      : null;
   // Branded app QR for the cover; null if it fails to rasterize.
   const appQr = await rasterizeToPng(appQrUrl, 1).catch(() => null);
 
@@ -595,12 +681,19 @@ export async function generatePDF(
     const artDataUrl = songs[i].albumArtUrl
       ? albumArtCache.get(songs[i].albumArtUrl!)
       : undefined;
-    drawFrontTile(pdf, songs[i], x, y, layout, artDataUrl);
+    drawFrontTile(pdf, songs[i], x, y, layout, cardStyle, artDataUrl);
 
     // Once a front page is full, lay out the matching page of QR backs.
     if (positionOnPage === perPage - 1) {
       pdf.addPage();
-      await drawQrBackPage(pdf, songs, i - positionOnPage, layout, backdrop);
+      await drawQrBackPage(
+        pdf,
+        songs,
+        i - positionOnPage,
+        layout,
+        cardStyle,
+        backdrop,
+      );
     }
   }
 
@@ -608,7 +701,7 @@ export async function generatePDF(
   if (songs.length % perPage !== 0) {
     pdf.addPage();
     const startIndex = Math.floor((songs.length - 1) / perPage) * perPage;
-    await drawQrBackPage(pdf, songs, startIndex, layout, backdrop);
+    await drawQrBackPage(pdf, songs, startIndex, layout, cardStyle, backdrop);
   }
 
   drawFooter(pdf, paper.width, paper.height); // footer on the final back page

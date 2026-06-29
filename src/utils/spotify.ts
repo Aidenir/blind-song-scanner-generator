@@ -65,7 +65,8 @@ async function fetchPlaylistTracks(playlistId: string): Promise<Song[]> {
   // links until there are none left to gather every track.
   const fields =
     'items(track(uri,name,artists(name),album(release_date,images))),next';
-  let url: string | null = `${SPOTIFY_API_BASE}/playlists/${playlistId}/tracks?fields=${fields}&limit=100`;
+  let url: string | null =
+    `${SPOTIFY_API_BASE}/playlists/${playlistId}/tracks?fields=${fields}&limit=100`;
 
   const songs: Song[] = [];
   while (url) {

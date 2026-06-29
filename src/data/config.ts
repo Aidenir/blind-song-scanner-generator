@@ -10,7 +10,14 @@ export const SPOTIFY_REDIRECT_URI =
 
 export const SPOTIFY_AUTH_BASE = 'https://accounts.spotify.com';
 
-// Scopes needed to read the signed-in user's own private/collaborative
-// playlists. Public playlists work without any scopes.
-export const SPOTIFY_SCOPES =
-  'playlist-read-private playlist-read-collaborative';
+// Scopes for the whole app: reading the user's playlists (generator) plus
+// Web Playback SDK streaming and playback control (player). One login covers
+// both. Streaming/playback control require a Spotify Premium account.
+export const SPOTIFY_SCOPES = [
+  'playlist-read-private',
+  'playlist-read-collaborative',
+  'streaming',
+  'user-read-private',
+  'user-read-email',
+  'user-modify-playback-state',
+].join(' ');
