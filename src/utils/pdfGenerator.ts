@@ -318,7 +318,11 @@ function renderLeaflet(
   appQr: RasterImage | null,
 ) {
   const panelW = layout.cardW;
-  const panelH = layout.cardH;
+  // Panel height is independent of the card height: the rules and cover need
+  // ~9cm to fit, so square (6cm) cards would otherwise overflow. The strip
+  // still folds down to the card width; for short cards it folds a touch taller
+  // than the card and tucks into the box.
+  const panelH = Math.max(layout.cardH, 9);
   const stripH = panelH * 3;
   const x = (paper.width - panelW) / 2;
   const top = Math.max(MARGIN_CM, (paper.height - stripH) / 2);
