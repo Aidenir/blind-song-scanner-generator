@@ -10,6 +10,8 @@ import {
   type CardStyle,
 } from '../utils/pdfGenerator';
 import { isConnected, redirectToSpotifyLogin } from '../utils/spotifyAuth';
+import { createBlurredArtDataUrl } from '../utils/image';
+import QRCode from 'qrcode';
 import type { Song } from '../types';
 import { useDebouncedCallback } from 'use-debounce';
 
@@ -27,9 +29,50 @@ export function GeneratePage({ authError }: GeneratePageProps) {
   const [playlistName, setPlaylistName] = useState('');
   const [showBackWarning, setShowBackWarning] = useState(false);
   const [cardStyle, setCardStyle] = useState<CardStyle>('plain');
+  const [backdropArtUrl, setBackdropArtUrl] = useState<string | null>(null);
+  const [backdropBlur, setBackdropBlur] = useState(12);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [previewQr, setPreviewQr] = useState<string | null>(null);
   const [portrait, setPortrait] = useState(false);
   const [paperSize, setPaperSize] = useState<PaperSize>('a4');
   const connected = isConnected();
+
+  // Unique album covers, used to pick the QR-side background.
+  const albumArts = Array.from(
+    new Set(songs.map((s) => s.albumArtUrl).filter((u): u is string => !!u)),
+  );
+  const selectedArt = backdropArtUrl ?? albumArts[0] ?? null;
+  // Card aspect (width / height): square is 1, portrait is taller.
+  const previewAspect = portrait ? 6 / 9 : 1;
+
+  // Regenerate the blurred backdrop preview (debounced) as the slider moves.
+  const regenPreview = useDebouncedCallback(
+    (url: string, blur: number, aspect: number) => {
+      createBlurredArtDataUrl(url, aspect, blur)
+        .then(setPreviewUrl)
+        .catch(() => setPreviewUrl(null));
+    },
+    120,
+  );
+
+  useEffect(() => {
+    if (cardStyle === 'art' && selectedArt) {
+      regenPreview(selectedArt, backdropBlur, previewAspect);
+    }
+  }, [cardStyle, selectedArt, backdropBlur, previewAspect, regenPreview]);
+
+  // A sample QR (first track) for the preview.
+  useEffect(() => {
+    const first = songs[0];
+    if (!first) return;
+    const url = first.spotifyUri.replace(
+      'spotify:track:',
+      'https://open.spotify.com/track/',
+    );
+    QRCode.toDataURL(url, { margin: 1, width: 220 })
+      .then(setPreviewQr)
+      .catch(() => {});
+  }, [songs]);
 
   useEffect(() => {
     const storedSongs = localStorage.getItem('songs');
@@ -87,6 +130,8 @@ export function GeneratePage({ authError }: GeneratePageProps) {
         playlistName,
         portrait,
         paperSize,
+        backdropArtUrl: backdropArtUrl ?? undefined,
+        backdropBlur,
       });
       pdf.save('blind-song-scanner-tiles.pdf');
     } catch (error) {
@@ -225,6 +270,94 @@ export function GeneratePage({ authError }: GeneratePageProps) {
               </button>
             </div>
           </div>
+
+          {cardStyle === 'art' && albumArts.length > 0 && (
+            <div className="mb-6 flex flex-col gap-6 border-t border-white/10 pt-4 sm:flex-row sm:items-start">
+              <div className="flex-1 space-y-4">
+                <div>
+                  <p className="mb-3 text-sm text-white/60">
+                    QR-side background{' '}
+                    <span className="text-white/40">
+                      — album art behind the QR codes
+                    </span>
+                  </p>
+                  <div className="flex gap-2 overflow-x-auto pb-2">
+                    {albumArts.map((url) => {
+                      const selected = selectedArt === url;
+                      return (
+                        <button
+                          key={url}
+                          type="button"
+                          onClick={() => setBackdropArtUrl(url)}
+                          aria-pressed={selected}
+                          className={`relative h-16 w-16 flex-shrink-0 overflow-hidden rounded-lg ring-2 transition ${
+                            selected
+                              ? 'ring-party-pink'
+                              : 'ring-transparent hover:ring-white/30'
+                          }`}
+                        >
+                          <img
+                            src={url}
+                            alt=""
+                            className="h-full w-full object-cover"
+                          />
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div>
+                  <label
+                    htmlFor="blur"
+                    className="flex items-center justify-between text-sm text-white/60"
+                  >
+                    <span>Blur</span>
+                    <span className="text-white/40">{backdropBlur}px</span>
+                  </label>
+                  <input
+                    id="blur"
+                    type="range"
+                    min={0}
+                    max={30}
+                    value={backdropBlur}
+                    onChange={(e) => setBackdropBlur(Number(e.target.value))}
+                    className="mt-2 w-full accent-party-pink"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-col items-center gap-2">
+                <span className="text-xs uppercase tracking-widest text-white/40">
+                  QR side preview
+                </span>
+                <div
+                  className="relative overflow-hidden rounded-xl bg-[#14141a]"
+                  style={{ width: 150, height: 150 / previewAspect }}
+                >
+                  {previewUrl && (
+                    <img
+                      src={previewUrl}
+                      alt=""
+                      className="absolute inset-0 h-full w-full object-cover"
+                    />
+                  )}
+                  <div className="absolute inset-0 bg-black/30" />
+                  <div
+                    className="absolute rounded-2xl border-[5px] border-[#1DB954]"
+                    style={{ inset: '7%' }}
+                  />
+                  <div
+                    className="absolute left-1/2 top-1/2 flex -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-md bg-white p-1"
+                    style={{ width: '70%', aspectRatio: '1 / 1' }}
+                  >
+                    {previewQr && (
+                      <img src={previewQr} alt="" className="h-full w-full" />
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
 
           <SongTable songs={songs} onEdit={handleEdit} />
         </div>

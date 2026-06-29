@@ -92,6 +92,11 @@ export interface GeneratePDFOptions {
   portrait?: boolean;
   // Page size of the generated PDF.
   paperSize?: PaperSize;
+  // Album-art URL to use as the blurred QR-side backdrop (art style only).
+  // Defaults to the first track's cover.
+  backdropArtUrl?: string;
+  // Blur radius (px) applied to the QR-side backdrop (art style only).
+  backdropBlur?: number;
 }
 
 // Rules adapted from the official Hitster v3 how-to-play, rebranded to this
@@ -622,6 +627,8 @@ export async function generatePDF(
     playlistName = '',
     portrait = false,
     paperSize = 'a4',
+    backdropArtUrl,
+    backdropBlur = 12,
   } = options;
   const paper = PAPER[paperSize];
   const layout = getCardLayout(portrait, paper.width, paper.height);
@@ -634,13 +641,15 @@ export async function generatePDF(
     createAlbumArtDataUrl(u),
   );
   // A single blurred cover for the QR-back backdrop — only for the art style.
-  const firstArtUrl = songs.find((s) => s.albumArtUrl)?.albumArtUrl;
+  // Uses the chosen album art, falling back to the first track's cover.
+  const backdropSource =
+    backdropArtUrl ?? songs.find((s) => s.albumArtUrl)?.albumArtUrl;
   const backdrop =
-    cardStyle === 'art' && firstArtUrl
+    cardStyle === 'art' && backdropSource
       ? await createBlurredArtDataUrl(
-          firstArtUrl,
+          backdropSource,
           layout.cardW / layout.cardH,
-          12,
+          backdropBlur,
         ).catch(() => null)
       : null;
   // Branded app QR for the cover; null if it fails to rasterize.
