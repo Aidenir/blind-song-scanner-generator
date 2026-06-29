@@ -1,26 +1,37 @@
 import React, { useState } from 'react';
-import { extractPlaylistId, fetchPlaylistTracks } from '../utils/spotify';
+import { extractPlaylistId, fetchPlaylist } from '../utils/spotify';
 import type { Song } from '../types';
 import cards from '../assets/cards.jpeg';
 
 interface PlaylistInputProps {
-  onPlaylistLoad: (songs: Song[]) => void;
+  onPlaylistLoad: (name: string, songs: Song[]) => void;
+  isConnected: boolean;
+  onConnect: () => void;
+  authError: string | null;
 }
 
-export function PlaylistInput({ onPlaylistLoad }: PlaylistInputProps) {
+export function PlaylistInput({
+  onPlaylistLoad,
+  isConnected,
+  onConnect,
+  authError,
+}: PlaylistInputProps) {
   const [playlistUrl, setPlaylistUrl] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isConnected) {
+      return;
+    }
     setIsLoading(true);
     setError(null);
 
     try {
       const playlistId = extractPlaylistId(playlistUrl);
-      const songs = await fetchPlaylistTracks(playlistId);
-      onPlaylistLoad(songs);
+      const { name, tracks } = await fetchPlaylist(playlistId);
+      onPlaylistLoad(name, tracks);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load playlist');
     } finally {
@@ -57,39 +68,59 @@ export function PlaylistInput({ onPlaylistLoad }: PlaylistInputProps) {
               </a>
               .
             </p>
-            <form onSubmit={handleSubmit} className="space-y-6">
-              <div>
-                <label
-                  htmlFor="playlist"
-                  className="block text-sm font-medium text-gray-700"
+            {!isConnected ? (
+              <div className="space-y-3">
+                <button
+                  type="button"
+                  onClick={onConnect}
+                  className="w-full flex justify-center py-2 px-4 border border-transparent rounded-md shadow-sm text-xs sm:text-sm font-medium text-white bg-[#1DB954] hover:bg-[#1ed760] focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-[#1DB954] transition-colors"
                 >
-                  Playlist URL
-                </label>
-                <div className="mt-1">
-                  <input
-                    id="playlist"
-                    type="text"
-                    value={playlistUrl}
-                    onChange={(e) => setPlaylistUrl(e.target.value)}
-                    placeholder="spotify:playlist:... or URL"
-                    className="appearance-none block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm placeholder-gray-400 focus:outline-none focus:ring-[#1DB954] focus:border-[#1DB954] text-xs sm:text-sm"
-                  />
-                </div>
-                {error && (
-                  <p className="mt-2 text-xs sm:text-sm text-red-600">
-                    {error}
+                  Connect to Spotify
+                </button>
+                <p className="text-xs text-gray-500 text-center">
+                  Sign in with Spotify to import a playlist.
+                </p>
+                {authError && (
+                  <p className="text-xs sm:text-sm text-red-600 text-center">
+                    {authError}
                   </p>
                 )}
               </div>
+            ) : (
+              <form onSubmit={handleSubmit} className="space-y-6">
+                <div>
+                  <label
+                    htmlFor="playlist"
+                    className="block text-sm font-medium text-gray-700"
+                  >
+                    Playlist URL
+                  </label>
+                  <div className="mt-1">
+                    <input
+                      id="playlist"
+                      type="text"
+                      value={playlistUrl}
+                      onChange={(e) => setPlaylistUrl(e.target.value)}
+                      placeholder="spotify:playlist:... or URL"
+                      className="appearance-none block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm placeholder-gray-400 focus:outline-none focus:ring-[#1DB954] focus:border-[#1DB954] text-xs sm:text-sm"
+                    />
+                  </div>
+                  {error && (
+                    <p className="mt-2 text-xs sm:text-sm text-red-600">
+                      {error}
+                    </p>
+                  )}
+                </div>
 
-              <button
-                type="submit"
-                disabled={isLoading || !playlistUrl.trim()}
-                className="w-full flex justify-center py-2 px-4 border border-transparent rounded-md shadow-sm text-xs sm:text-sm font-medium text-white bg-[#1DB954] hover:bg-[#1ed760] focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-[#1DB954] disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-              >
-                {isLoading ? 'Loading...' : 'Import Playlist'}
-              </button>
-            </form>
+                <button
+                  type="submit"
+                  disabled={isLoading || !playlistUrl.trim()}
+                  className="w-full flex justify-center py-2 px-4 border border-transparent rounded-md shadow-sm text-xs sm:text-sm font-medium text-white bg-[#1DB954] hover:bg-[#1ed760] focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-[#1DB954] disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                >
+                  {isLoading ? 'Loading...' : 'Import Playlist'}
+                </button>
+              </form>
+            )}
 
             <div className="mt-4 sm:mt-6">
               <div className="relative">

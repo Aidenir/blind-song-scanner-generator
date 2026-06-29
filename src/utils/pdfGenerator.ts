@@ -1,23 +1,351 @@
 import jsPDF, { GState } from 'jspdf';
 import QRCode from 'qrcode';
 import type { Song } from '../types';
-import { createPixelatedDataUrl } from './image';
+import {
+  createAlbumArtDataUrl,
+  createBlurredArtDataUrl,
+  rasterizeToPng,
+} from './image';
+import type { RasterImage } from './image';
+import appQrUrl from '../assets/app-qr.png';
 
-const TILE_SIZE_CM = 6;
-const TILES_PER_ROW = 3;
+const APP_URL = 'play.blindsongscanner.com';
+
 const MARGIN_CM = 1.5;
 const SPACING_CM = 0;
+export type PaperSize = 'a4' | 'letter';
 
-export interface GeneratePDFOptions {
-  // When true, each front tile gets a pixelated version of the song's album
-  // art as a background behind the title, artist and year.
-  useAlbumArt?: boolean;
+// Page dimensions in cm and the matching jsPDF format string.
+const PAPER: Record<
+  PaperSize,
+  { width: number; height: number; format: string }
+> = {
+  a4: { width: 21, height: 29.7, format: 'a4' },
+  letter: { width: 21.59, height: 27.94, format: 'letter' },
+};
+
+interface CardLayout {
+  cardW: number;
+  cardH: number;
+  cols: number;
+  rows: number;
+  marginX: number;
+  marginY: number;
+  perPage: number;
 }
 
-// Builds pixelated album-art data URLs keyed by source URL. Failures (e.g. a
-// missing image or a CORS error) are skipped so the tile just falls back to a
-// plain background.
-async function buildAlbumArtCache(songs: Song[]): Promise<Map<string, string>> {
+// Square (6x6) or portrait playing-card cards, laid out to fit the chosen page.
+// On A4 this is 12 (square) / 9 (portrait) per page; Letter is shorter so
+// portrait cards shrink slightly to keep 3 rows.
+function getCardLayout(
+  portrait: boolean,
+  pageWidth: number,
+  pageHeight: number,
+): CardLayout {
+  const cardW = 6;
+  const cols = 3;
+  const marginY = MARGIN_CM;
+  // Leave room below the last row for the footer link.
+  const usableH = pageHeight - marginY - 1;
+
+  let cardH: number;
+  let rows: number;
+  if (portrait) {
+    rows = 3;
+    cardH = Math.min(9, usableH / rows);
+  } else {
+    cardH = 6;
+    rows = Math.floor(usableH / cardH);
+  }
+
+  return {
+    cardW,
+    cardH,
+    cols,
+    rows,
+    marginX: (pageWidth - cols * cardW) / 2,
+    marginY,
+    perPage: cols * rows,
+  };
+}
+
+export interface GeneratePDFOptions {
+  // When true, each front tile gets the song's album art as a background
+  // behind the title, artist and year.
+  useAlbumArt?: boolean;
+  // Playlist name shown on the rules cover page.
+  playlistName?: string;
+  // When true, cards are portrait rectangles instead of squares.
+  portrait?: boolean;
+  // Page size of the generated PDF.
+  paperSize?: PaperSize;
+}
+
+// Rules adapted from the official Hitster v3 how-to-play, rebranded to this
+// game. Printed on the back of the cover sheet.
+const RULES_SECTIONS: { heading: string; items: string[] }[] = [
+  {
+    heading: 'Goal',
+    items: [
+      'Be the first player to correctly place 10 cards on your timeline.',
+    ],
+  },
+  {
+    heading: 'Setup',
+    items: [
+      'Play individually or in teams.',
+      'Each player takes one card face up (artist, title and year) as the start of their timeline.',
+      'The player with the oldest song goes first; play then continues clockwise.',
+      'Optional: give each player 2 tokens for extra strategy.',
+    ],
+  },
+  {
+    heading: 'On your turn',
+    items: [
+      'Scan: another player scans the QR code on a card and the song plays.',
+      'Place: without looking at the front, place the card on your timeline where you think it fits - before, after or between your cards (older to the left, newer to the right).',
+      'Flip: turn the card over to check the year. In the right spot? Keep it. Wrong? Discard it. If the year ties one of your cards, place it just before or after and it still counts.',
+    ],
+  },
+  {
+    heading: 'Tokens (optional)',
+    items: [
+      'On your turn: spend 1 token to skip the current song and draw a new card.',
+      'On another player\'s turn: shout "BLIND SONG SCANNER!" and spend a token to claim a card you think they placed incorrectly.',
+      'Anytime: trade 3 tokens to place a card from the deck straight onto your timeline, then skip your next turn.',
+      'Earn a token by naming the song and artist correctly (even if you misplace the card). Max 5 tokens each.',
+    ],
+  },
+  {
+    heading: 'Harder modes',
+    items: [
+      'Pro: name the artist and title; start with 5 tokens.',
+      'Expert: name the artist, title and exact release year; start with 3 tokens.',
+      'Cooperative: share one timeline; start with 5 tokens and lose tokens for wrong placements.',
+    ],
+  },
+];
+
+// Current line height in cm (jsPDF reports it in points).
+function lineHeightCm(pdf: jsPDF): number {
+  return (pdf.getLineHeight() * 2.54) / 72;
+}
+
+// Builds a small set of square album-art data URLs using the given renderer.
+// Skips images that fail to load.
+async function buildArtSet(
+  songs: Song[],
+  limit: number,
+  render: (url: string) => Promise<string>,
+): Promise<string[]> {
+  const urls = [
+    ...new Set(songs.map((s) => s.albumArtUrl).filter((u): u is string => !!u)),
+  ].slice(0, limit);
+
+  const art = await Promise.all(
+    urls.map(async (url) => {
+      try {
+        return await render(url);
+      } catch (error) {
+        console.error('Error processing album art:', error);
+        return null;
+      }
+    }),
+  );
+
+  return art.filter((a): a is string => a !== null);
+}
+
+// ---- Fold-down instruction leaflet ----
+// A card-width strip three card-heights tall: panel 1 is the cover (+ app QR),
+// panels 2-3 hold the rules. Two dashed fold lines let it fold (accordion) down
+// to a single card-sized packet that drops into the card box.
+
+type RuleSection = { heading: string; items: string[] };
+
+// Draws a heading + bullet items, returning the y just below them.
+function drawRuleSection(
+  pdf: jsPDF,
+  section: RuleSection,
+  x: number,
+  y: number,
+  width: number,
+): number {
+  pdf.setFont('helvetica', 'bold');
+  pdf.setTextColor(29, 185, 84);
+  pdf.setFontSize(8.5);
+  pdf.text(section.heading, x, y, { baseline: 'top' });
+  y += 0.42;
+
+  pdf.setFontSize(7);
+  section.items.forEach((item) => {
+    const lines = pdf.splitTextToSize(item, width - 0.3);
+    pdf.setFont('helvetica', 'bold');
+    pdf.setTextColor(29, 185, 84);
+    pdf.text('-', x, y, { baseline: 'top' });
+    pdf.setFont('helvetica', 'normal');
+    pdf.setTextColor(0);
+    pdf.text(lines, x + 0.3, y, { baseline: 'top' });
+    y += lines.length * lineHeightCm(pdf) + 0.08;
+  });
+  return y + 0.16;
+}
+
+function drawRulesPanel(
+  pdf: jsPDF,
+  x: number,
+  y: number,
+  w: number,
+  title: string,
+  sections: RuleSection[],
+) {
+  const pad = 0.4;
+  pdf.setFont('helvetica', 'bold');
+  pdf.setTextColor(29, 185, 84);
+  pdf.setFontSize(11);
+  pdf.text(title, x + pad, y + pad, { baseline: 'top' });
+
+  let cy = y + pad + 0.8;
+  sections.forEach((s) => {
+    cy = drawRuleSection(pdf, s, x + pad, cy, w - pad * 2);
+  });
+}
+
+function drawCoverPanel(
+  pdf: jsPDF,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  playlistName: string,
+  coverArt: string[],
+  appQr: RasterImage | null,
+) {
+  let cy = y;
+
+  // Album-art collage row across the top.
+  const cells = 3;
+  const cw = w / cells;
+  if (coverArt.length > 0) {
+    for (let c = 0; c < cells; c++) {
+      const art = coverArt[c % coverArt.length];
+      pdf.addImage(art, 'PNG', x + c * cw, cy, cw + 0.02, cw + 0.02);
+    }
+  } else {
+    pdf.setFillColor(18, 18, 18);
+    pdf.rect(x, cy, w, cw, 'F');
+  }
+  cy += cw;
+
+  // Green title band.
+  const bandH = 1.5;
+  pdf.setFillColor(29, 185, 84);
+  pdf.rect(x, cy, w, bandH, 'F');
+  pdf.setTextColor(255, 255, 255);
+  pdf.setFont('helvetica', 'bold');
+  pdf.setFontSize(6.5);
+  pdf.text('BLIND SONG SCANNER', x + w / 2, cy + 0.25, {
+    align: 'center',
+    baseline: 'top',
+  });
+  pdf.setFontSize(12);
+  const title = (playlistName.trim() || 'Song Tiles').toUpperCase();
+  pdf.text(pdf.splitTextToSize(title, w - 0.5), x + w / 2, cy + 0.65, {
+    align: 'center',
+    baseline: 'top',
+  });
+  cy += bandH + 0.35;
+
+  // Tagline.
+  pdf.setFont('helvetica', 'italic');
+  pdf.setFontSize(7.5);
+  pdf.setTextColor(70);
+  pdf.text(
+    pdf.splitTextToSize('Listen, guess the year, build your timeline.', w - 0.6),
+    x + w / 2,
+    cy,
+    { align: 'center', baseline: 'top' },
+  );
+  cy += 0.95;
+
+  // App QR + link, filling the remaining space in the panel.
+  if (appQr) {
+    pdf.setFont('helvetica', 'bold');
+    pdf.setFontSize(8);
+    pdf.setTextColor(0);
+    pdf.text('SCAN TO PLAY', x + w / 2, cy, {
+      align: 'center',
+      baseline: 'top',
+    });
+    cy += 0.5;
+
+    const qr = Math.max(1.5, Math.min(w - 1.4, y + h - cy - 0.8));
+    pdf.addImage(appQr.dataUrl, 'PNG', x + (w - qr) / 2, cy, qr, qr);
+    pdf.setFont('helvetica', 'normal');
+    pdf.setTextColor(29, 185, 84);
+    pdf.setFontSize(7);
+    pdf.text(APP_URL, x + w / 2, cy + qr + 0.18, {
+      align: 'center',
+      baseline: 'top',
+    });
+    pdf.setTextColor(0);
+  }
+}
+
+// Renders the fold-down instruction leaflet on the current page.
+function renderLeaflet(
+  pdf: jsPDF,
+  playlistName: string,
+  paper: { width: number; height: number },
+  layout: CardLayout,
+  coverArt: string[],
+  appQr: RasterImage | null,
+) {
+  const panelW = layout.cardW;
+  const panelH = layout.cardH;
+  const stripH = panelH * 3;
+  const x = (paper.width - panelW) / 2;
+  const top = Math.max(MARGIN_CM, (paper.height - stripH) / 2);
+
+  drawCoverPanel(pdf, x, top, panelW, panelH, playlistName, coverArt, appQr);
+  drawRulesPanel(
+    pdf,
+    x,
+    top + panelH,
+    panelW,
+    'HOW TO PLAY',
+    RULES_SECTIONS.slice(0, 3),
+  );
+  drawRulesPanel(
+    pdf,
+    x,
+    top + panelH * 2,
+    panelW,
+    'HOW TO PLAY (cont.)',
+    RULES_SECTIONS.slice(3),
+  );
+
+  // Dashed fold lines between panels.
+  pdf.setDrawColor(150);
+  pdf.setLineWidth(0.02);
+  pdf.setLineDashPattern([0.15, 0.1], 0);
+  pdf.line(x, top + panelH, x + panelW, top + panelH);
+  pdf.line(x, top + panelH * 2, x + panelW, top + panelH * 2);
+  pdf.setLineDashPattern([], 0);
+
+  // Solid cut border around the whole strip.
+  pdf.setDrawColor(0);
+  pdf.setLineWidth(0.02);
+  pdf.rect(x, top, panelW, stripH);
+}
+
+// Builds album-art data URLs keyed by source URL. Failures (e.g. a missing
+// image or a CORS error) are skipped so the tile just falls back to a plain
+// background.
+async function buildAlbumArtCache(
+  songs: Song[],
+  aspect: number,
+): Promise<Map<string, string>> {
   const cache = new Map<string, string>();
   const urls = [
     ...new Set(songs.map((s) => s.albumArtUrl).filter((u): u is string => !!u)),
@@ -26,7 +354,7 @@ async function buildAlbumArtCache(songs: Song[]): Promise<Map<string, string>> {
   await Promise.all(
     urls.map(async (url) => {
       try {
-        cache.set(url, await createPixelatedDataUrl(url));
+        cache.set(url, await createAlbumArtDataUrl(url, aspect));
       } catch (error) {
         console.error('Error processing album art:', error);
       }
@@ -36,183 +364,254 @@ async function buildAlbumArtCache(songs: Song[]): Promise<Map<string, string>> {
   return cache;
 }
 
-export async function generatePDF(
-  songs: Song[],
-  options: GeneratePDFOptions = {},
-) {
-  const { useAlbumArt = false } = options;
-  const albumArtCache = useAlbumArt
-    ? await buildAlbumArtCache(songs)
-    : new Map<string, string>();
-
-  const pdf = new jsPDF({
-    putOnlyUsedFonts: true,
-    unit: 'cm',
-    format: 'a4',
-  });
-
-  // Enable UTF-8 support by adding the default font
-  pdf.setFont('helvetica');
-  pdf.setLanguage('en-US');
-
-  const pageWidth = 21; // A4 width in cm
-  const pageHeight = 29.7; // A4 height in cm
-
-  for (let i = 0; i < songs.length; i++) {
-    const song = songs[i];
-    const row = Math.floor((i % (TILES_PER_ROW * 4)) / TILES_PER_ROW);
-    const col = i % TILES_PER_ROW;
-
-    // Front side (odd pages)
-    if (i > 0 && i % (TILES_PER_ROW * 4) === 0) {
-      pdf.addPage();
-    }
-
-    const x = MARGIN_CM + col * (TILE_SIZE_CM + SPACING_CM); // Reduced spacing between tiles
-    const y = MARGIN_CM + row * (TILE_SIZE_CM + SPACING_CM);
-
-    // Add page link at the bottom if this is the first tile on the page
-    if (i % (TILES_PER_ROW * 4) === 0) {
-      pdf.setFontSize(8);
-      pdf.setTextColor(100);
-      pdf.text(
-        'generate.blindsongscanner.com',
-        pageWidth / 2,
-        pageHeight - 0.5,
-        { align: 'center' },
-      );
-      pdf.setTextColor(0);
-    }
-
-    // Draw pixelated album art as a background, dimmed behind a translucent
-    // white scrim so the text stays readable.
-    const artDataUrl = song.albumArtUrl
-      ? albumArtCache.get(song.albumArtUrl)
-      : undefined;
-    if (artDataUrl) {
-      pdf.addImage(artDataUrl, 'PNG', x, y, TILE_SIZE_CM, TILE_SIZE_CM);
-      pdf.setGState(new GState({ opacity: 0.6 }));
-      pdf.setFillColor(255, 255, 255);
-      pdf.rect(x, y, TILE_SIZE_CM, TILE_SIZE_CM, 'F');
-      pdf.setGState(new GState({ opacity: 1 }));
-    }
-
-    // Draw tile border
-    pdf.setLineWidth(0.01); // Set very thin line width
-    pdf.setDrawColor(0);
-    pdf.rect(x, y, TILE_SIZE_CM, TILE_SIZE_CM);
-
-    // Add song information
-    pdf.setFontSize(12);
-    pdf.text(song.artist, x + 3, y + 1, {
-      maxWidth: TILE_SIZE_CM - 0.5,
-      align: 'center',
-    });
-    pdf.setFontSize(14);
-    pdf.text(song.title, x + 3, y + 3, {
-      maxWidth: TILE_SIZE_CM - 0.5,
-      align: 'center',
-    });
-    pdf.setFontSize(18);
-    pdf.text(String(song.year || ''), x + 3, y + 5.3, {
-      maxWidth: TILE_SIZE_CM - 0.5,
-      align: 'center',
-    });
-
-    // Back side (even pages)
-    if (i % (TILES_PER_ROW * 4) === TILES_PER_ROW * 4 - 1) {
-      pdf.addPage();
-      const backPageIndex = Math.floor(i / (TILES_PER_ROW * 4));
-
-      // Generate QR codes for the previous set of tiles
-      for (let j = 0; j < TILES_PER_ROW * 4; j++) {
-        const songIndex = backPageIndex * (TILES_PER_ROW * 4) + j;
-        if (songIndex >= songs.length) break;
-
-        const backRow = Math.floor(j / TILES_PER_ROW);
-        const backCol = TILES_PER_ROW - 1 - (j % TILES_PER_ROW);
-
-        const backX = MARGIN_CM + backCol * (TILE_SIZE_CM + SPACING_CM);
-        const backY = MARGIN_CM + backRow * (TILE_SIZE_CM + SPACING_CM);
-
-        // Draw tile border
-        pdf.setLineWidth(0.01); // Set very thin line width
-        pdf.rect(backX, backY, TILE_SIZE_CM, TILE_SIZE_CM);
-
-        // Generate and add QR code
-        try {
-          const spotifyUrl = songs[songIndex].spotifyUri.replace(
-            'spotify:track:',
-            'https://open.spotify.com/track/',
-          );
-          const qrDataUrl = await QRCode.toDataURL(spotifyUrl, {
-            width: TILE_SIZE_CM * 28.35, // Convert cm to points (1 cm = 28.35 points)
-            margin: 1,
-          });
-
-          pdf.addImage(
-            qrDataUrl,
-            'PNG',
-            backX + 0.8,
-            backY + 0.8,
-            TILE_SIZE_CM - 1.6,
-            TILE_SIZE_CM - 1.6,
-          );
-        } catch (error) {
-          console.error('Error generating QR code:', error);
-        }
-      }
-    }
-  }
-
-  // Add final back page if needed
-  if (songs.length % (TILES_PER_ROW * 4) !== 0) {
-    pdf.addPage();
-    const remainingTiles = songs.length % (TILES_PER_ROW * 4);
-    const lastPageIndex = Math.floor((songs.length - 1) / (TILES_PER_ROW * 4));
-
-    for (let j = 0; j < remainingTiles; j++) {
-      const songIndex = lastPageIndex * (TILES_PER_ROW * 4) + j;
-      const backRow = Math.floor(j / TILES_PER_ROW);
-      const backCol = TILES_PER_ROW - 1 - (j % TILES_PER_ROW);
-
-      const backX = MARGIN_CM + backCol * (TILE_SIZE_CM + SPACING_CM);
-      const backY = MARGIN_CM + backRow * (TILE_SIZE_CM + SPACING_CM);
-
-      pdf.setLineWidth(0.01); // Set very thin line width
-      pdf.rect(backX, backY, TILE_SIZE_CM, TILE_SIZE_CM);
-
-      try {
-        const spotifyUrl = songs[songIndex].spotifyUri.replace(
-          'spotify:track:',
-          'https://open.spotify.com/track/',
-        );
-        const qrDataUrl = await QRCode.toDataURL(spotifyUrl, {
-          width: TILE_SIZE_CM * 28.35,
-          margin: 1,
-        });
-
-        pdf.addImage(
-          qrDataUrl,
-          'PNG',
-          backX + 0.8,
-          backY + 0.8,
-          TILE_SIZE_CM - 1.6,
-          TILE_SIZE_CM - 1.6,
-        );
-      } catch (error) {
-        console.error('Error generating QR code:', error);
-      }
-    }
-  }
-
-  // Add page link to the final back page
+function drawFooter(pdf: jsPDF, pageWidth: number, pageHeight: number) {
+  pdf.setFont('helvetica', 'normal');
   pdf.setFontSize(8);
   pdf.setTextColor(100);
   pdf.text('generate.blindsongscanner.com', pageWidth / 2, pageHeight - 0.5, {
     align: 'center',
   });
   pdf.setTextColor(0);
+}
+
+// Draws a single song card (front side) at the given position.
+function drawFrontTile(
+  pdf: jsPDF,
+  song: Song,
+  x: number,
+  y: number,
+  layout: CardLayout,
+  artDataUrl: string | undefined,
+) {
+  const { cardW, cardH } = layout;
+  const centerX = x + cardW / 2;
+
+  // Album art background behind a light translucent white scrim so the art
+  // shows through while the outlined white text stays readable.
+  if (artDataUrl) {
+    pdf.addImage(artDataUrl, 'PNG', x, y, cardW, cardH);
+    pdf.setGState(new GState({ opacity: 0.15 }));
+    pdf.setFillColor(255, 255, 255);
+    pdf.rect(x, y, cardW, cardH, 'F');
+    pdf.setGState(new GState({ opacity: 1 }));
+  }
+
+  pdf.setLineWidth(0.01);
+  pdf.setDrawColor(0);
+  pdf.rect(x, y, cardW, cardH);
+
+  // Over album art, white text with a black outline; otherwise plain black.
+  const textOptions = {
+    maxWidth: cardW - 0.5,
+    align: 'center' as const,
+    ...(artDataUrl ? { renderingMode: 'fillThenStroke' as const } : {}),
+  };
+  if (artDataUrl) {
+    pdf.setTextColor(255, 255, 255);
+    pdf.setDrawColor(0, 0, 0);
+    pdf.setLineWidth(0.02);
+  } else {
+    pdf.setTextColor(0, 0, 0);
+  }
+
+  // Positions are kept as fractions of the card height so they scale between
+  // the square and portrait shapes.
+  pdf.setFont('helvetica', 'bold');
+  pdf.setFontSize(14);
+  pdf.text(song.artist, centerX, y + cardH * (1 / 6), textOptions);
+  pdf.setFontSize(20);
+  pdf.text(String(song.year || ''), centerX, y + cardH * (5.3 / 6), textOptions);
+
+  // Anchor the title just above the year and let wrapped lines grow upward so a
+  // long multi-line title never overlaps the year.
+  pdf.setFontSize(16);
+  const titleLines = pdf.splitTextToSize(song.title, cardW - 0.5);
+  const titleBaselineY =
+    y + cardH * (4.4 / 6) - (titleLines.length - 1) * lineHeightCm(pdf);
+  pdf.text(titleLines, centerX, titleBaselineY, textOptions);
+}
+
+// Draws a page of QR-code backs for songs starting at startIndex. Columns are
+// mirrored so each QR ends up behind its own card when printed double-sided.
+async function drawQrBackPage(
+  pdf: jsPDF,
+  songs: Song[],
+  startIndex: number,
+  layout: CardLayout,
+  backdrop: string | null,
+) {
+  const { cardW, cardH, cols, marginX, marginY, perPage } = layout;
+  const qrSize = cardW - 1.6;
+
+  for (let j = 0; j < perPage; j++) {
+    const songIndex = startIndex + j;
+    if (songIndex >= songs.length) break;
+
+    const backRow = Math.floor(j / cols);
+    const backCol = cols - 1 - (j % cols);
+    const backX = marginX + backCol * (cardW + SPACING_CM);
+    const backY = marginY + backRow * (cardH + SPACING_CM);
+
+    // Full-bleed blurred album backdrop (same on every card so a deck reads as
+    // one playlist), muted with a dark scrim so the QR and frame stand out.
+    pdf.setFillColor(20, 20, 26);
+    pdf.rect(backX, backY, cardW, cardH, 'F');
+    if (backdrop) {
+      pdf.addImage(backdrop, 'PNG', backX, backY, cardW, cardH);
+      pdf.setGState(new GState({ opacity: 0.32 }));
+      pdf.setFillColor(0, 0, 0);
+      pdf.rect(backX, backY, cardW, cardH, 'F');
+      pdf.setGState(new GState({ opacity: 1 }));
+    }
+
+    // Mask the artwork outside the frame so it only shows within the border.
+    const framePad = 0.44;
+    pdf.setFillColor(255, 255, 255);
+    pdf.rect(backX, backY, cardW, framePad, 'F'); // top
+    pdf.rect(backX, backY + cardH - framePad, cardW, framePad, 'F'); // bottom
+    pdf.rect(backX, backY, framePad, cardH, 'F'); // left
+    pdf.rect(backX + cardW - framePad, backY, framePad, cardH, 'F'); // right
+
+    // White rounded panel so the QR keeps a clean, scannable quiet zone.
+    const panelSize = qrSize + 0.5;
+    const panelX = backX + (cardW - panelSize) / 2;
+    const panelY = backY + (cardH - panelSize) / 2;
+    pdf.setFillColor(255, 255, 255);
+    pdf.roundedRect(panelX, panelY, panelSize, panelSize, 0.25, 0.25, 'F');
+
+    try {
+      const spotifyUrl = songs[songIndex].spotifyUri.replace(
+        'spotify:track:',
+        'https://open.spotify.com/track/',
+      );
+      const qrDataUrl = await QRCode.toDataURL(spotifyUrl, {
+        width: qrSize * 28.35, // cm -> points (1 cm = 28.35 points)
+        margin: 1,
+      });
+      pdf.addImage(qrDataUrl, 'PNG', panelX + 0.25, panelY + 0.25, qrSize, qrSize);
+    } catch (error) {
+      console.error('Error generating QR code:', error);
+    }
+
+    // Rounded "sticker" frame: a bold green border with a thin white accent.
+    const m = 0.28;
+    pdf.setDrawColor(29, 185, 84);
+    pdf.setLineWidth(0.16);
+    pdf.roundedRect(
+      backX + m,
+      backY + m,
+      cardW - 2 * m,
+      cardH - 2 * m,
+      0.45,
+      0.45,
+      'S',
+    );
+    const m2 = m + 0.16;
+    pdf.setDrawColor(255, 255, 255);
+    pdf.setLineWidth(0.03);
+    pdf.roundedRect(
+      backX + m2,
+      backY + m2,
+      cardW - 2 * m2,
+      cardH - 2 * m2,
+      0.32,
+      0.32,
+      'S',
+    );
+
+    // Thin cut border.
+    pdf.setLineWidth(0.01);
+    pdf.setDrawColor(0);
+    pdf.rect(backX, backY, cardW, cardH);
+  }
+}
+
+export async function generatePDF(
+  songs: Song[],
+  options: GeneratePDFOptions = {},
+) {
+  const {
+    useAlbumArt = false,
+    playlistName = '',
+    portrait = false,
+    paperSize = 'a4',
+  } = options;
+  const paper = PAPER[paperSize];
+  const layout = getCardLayout(portrait, paper.width, paper.height);
+  const albumArtCache = useAlbumArt
+    ? await buildAlbumArtCache(songs, layout.cardW / layout.cardH)
+    : new Map<string, string>();
+  // Sharp album art for the leaflet cover collage.
+  const coverArt = await buildArtSet(songs, 10, (u) => createAlbumArtDataUrl(u));
+  // A single blurred cover, cropped to the card aspect, used as the QR-back
+  // backdrop (same on every card so a deck reads as one playlist).
+  const firstArtUrl = songs.find((s) => s.albumArtUrl)?.albumArtUrl;
+  const backdrop = firstArtUrl
+    ? await createBlurredArtDataUrl(
+        firstArtUrl,
+        layout.cardW / layout.cardH,
+        12,
+      ).catch(() => null)
+    : null;
+  // Branded app QR for the cover; null if it fails to rasterize.
+  const appQr = await rasterizeToPng(appQrUrl, 1).catch(() => null);
+
+  const pdf = new jsPDF({
+    putOnlyUsedFonts: true,
+    unit: 'cm',
+    format: paper.format,
+  });
+
+  // Enable UTF-8 support by adding the default font
+  pdf.setFont('helvetica');
+  pdf.setLanguage('en-US');
+
+  // Fold-down instruction leaflet on the first sheet. Its blank back keeps the
+  // tiles aligned for double-sided printing — tile fronts stay on odd pages and
+  // their QR backs on even pages.
+  renderLeaflet(pdf, playlistName, paper, layout, coverArt, appQr);
+  pdf.addPage(); // blank back of the leaflet sheet
+  pdf.addPage(); // song tiles begin on a fresh sheet
+
+  const { cardW, cardH, cols, marginX, marginY, perPage } = layout;
+
+  for (let i = 0; i < songs.length; i++) {
+    const positionOnPage = i % perPage;
+    const row = Math.floor(positionOnPage / cols);
+    const col = positionOnPage % cols;
+
+    // Start a new front page for each subsequent set of tiles.
+    if (i > 0 && positionOnPage === 0) {
+      pdf.addPage();
+    }
+
+    // Footer link on the first tile of each front page.
+    if (positionOnPage === 0) {
+      drawFooter(pdf, paper.width, paper.height);
+    }
+
+    const x = marginX + col * (cardW + SPACING_CM);
+    const y = marginY + row * (cardH + SPACING_CM);
+    const artDataUrl = songs[i].albumArtUrl
+      ? albumArtCache.get(songs[i].albumArtUrl!)
+      : undefined;
+    drawFrontTile(pdf, songs[i], x, y, layout, artDataUrl);
+
+    // Once a front page is full, lay out the matching page of QR backs.
+    if (positionOnPage === perPage - 1) {
+      pdf.addPage();
+      await drawQrBackPage(pdf, songs, i - positionOnPage, layout, backdrop);
+    }
+  }
+
+  // Final page of QR backs for a partly filled last front page.
+  if (songs.length % perPage !== 0) {
+    pdf.addPage();
+    const startIndex = Math.floor((songs.length - 1) / perPage) * perPage;
+    await drawQrBackPage(pdf, songs, startIndex, layout, backdrop);
+  }
+
+  drawFooter(pdf, paper.width, paper.height); // footer on the final back page
 
   return pdf;
 }

@@ -1,15 +1,11 @@
-import { SPOTIFY_API_BASE, SPOTIFY_TOKEN_SOURCE } from '../data/config.ts';
+import { SPOTIFY_API_BASE } from '../data/config.ts';
+import { getAccessToken } from './spotifyAuth.ts';
+import type { Song, SpotifyTrack } from '../types.ts';
 
-export async function getSpotifyToken(): Promise<string> {
-  const response = await fetch(`${SPOTIFY_TOKEN_SOURCE}`, {
-    mode: 'cors',
-    headers: {
-      Accept: 'application/json',
-    },
-  });
-  const data = await response.json();
-  console.log(data);
-  return data['token'];
+interface PlaylistTracksPage {
+  items: { track: SpotifyTrack | null }[];
+  // URL of the next page of results, or null once there are no more.
+  next: string | null;
 }
 
 export function extractPlaylistId(url: string): string {
@@ -29,10 +25,24 @@ export function extractPlaylistId(url: string): string {
   throw new Error('Invalid Spotify playlist URL or ID');
 }
 
-export async function fetchPlaylistTracks(playlistId: string): Promise<Song[]> {
-  const token = await getSpotifyToken();
+export interface Playlist {
+  name: string;
+  tracks: Song[];
+}
+
+// Fetches the playlist's name and all of its tracks.
+export async function fetchPlaylist(playlistId: string): Promise<Playlist> {
+  const [name, tracks] = await Promise.all([
+    fetchPlaylistName(playlistId),
+    fetchPlaylistTracks(playlistId),
+  ]);
+  return { name, tracks };
+}
+
+async function fetchPlaylistName(playlistId: string): Promise<string> {
+  const token = await getAccessToken();
   const response = await fetch(
-    `${SPOTIFY_API_BASE}/playlists/${playlistId}/tracks?fields=items(track(uri,name,artists(name),album(release_date,images)))`,
+    `${SPOTIFY_API_BASE}/playlists/${playlistId}?fields=name`,
     {
       headers: {
         Authorization: `Bearer ${token}`,
@@ -44,20 +54,55 @@ export async function fetchPlaylistTracks(playlistId: string): Promise<Song[]> {
     throw new Error('Failed to fetch playlist data');
   }
 
-  const data = await response.json();
-  return data.items
-    .filter((item: { track: SpotifyTrack | null }) => item.track)
-    .map((item: { track: SpotifyTrack }) => ({
-      title: item.track.name,
-      artist: item.track.artists[0].name,
-      year: parseInt(item.track.album.release_date.substring(0, 4), 10),
-      spotifyUri: item.track.uri,
-      albumArtUrl: pickAlbumArtUrl(item.track.album.images),
-    }));
+  const data: { name: string } = await response.json();
+  return data.name;
+}
+
+async function fetchPlaylistTracks(playlistId: string): Promise<Song[]> {
+  const token = await getAccessToken();
+
+  // Spotify returns at most 100 tracks per request, so page through the `next`
+  // links until there are none left to gather every track.
+  const fields =
+    'items(track(uri,name,artists(name),album(release_date,images))),next';
+  let url: string | null = `${SPOTIFY_API_BASE}/playlists/${playlistId}/tracks?fields=${fields}&limit=100`;
+
+  const songs: Song[] = [];
+  while (url) {
+    const response = await fetch(url, {
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    });
+
+    if (!response.ok) {
+      throw new Error('Failed to fetch playlist data');
+    }
+
+    const page: PlaylistTracksPage = await response.json();
+    for (const item of page.items) {
+      if (item.track) {
+        songs.push(toSong(item.track));
+      }
+    }
+    url = page.next;
+  }
+
+  return songs;
+}
+
+function toSong(track: SpotifyTrack): Song {
+  return {
+    title: track.name,
+    artist: track.artists[0].name,
+    year: parseInt(track.album.release_date.substring(0, 4), 10),
+    spotifyUri: track.uri,
+    albumArtUrl: pickAlbumArtUrl(track.album.images),
+  };
 }
 
 // Spotify returns album images sorted largest-first. We use a medium-sized
-// source image (it gets pixelated anyway, so the largest is overkill).
+// source image — plenty for a small tile background, and lighter to fetch.
 function pickAlbumArtUrl(
   images: { url: string; width: number; height: number }[],
 ): string | undefined {
