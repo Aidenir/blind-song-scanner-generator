@@ -35,4 +35,9 @@ export const CURATED_PLAYLISTS: CuratedPlaylist[] = [
     blurb: 'Back-in-the-day bangers.',
     url: 'https://open.spotify.com/playlist/0eSpwWFkyiWUuO9AhEMpW0',
   },
+  {
+    name: 'Best Hits of All Time',
+    blurb: 'Popular songs across the decades.',
+    url: 'https://open.spotify.com/playlist/414ImOZ0R7hRgmA7DX17bb',
+  },
 ];
