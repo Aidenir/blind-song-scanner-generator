@@ -2,14 +2,12 @@ import { useState, useEffect } from 'react';
 import { FileDown, ArrowLeft, Loader2 } from 'lucide-react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { SongTable } from '../components/SongTable';
-import { WarningPopUp } from '../components/WarningPopUp.tsx';
 import { PlaylistInput } from './PlaylistInput';
 import {
   generatePDF,
   type PaperSize,
   type CardStyle,
 } from '../utils/pdfGenerator';
-import { isConnected, redirectToSpotifyLogin } from '../utils/spotifyAuth';
 import { extractPlaylistId, fetchPlaylist } from '../utils/spotify';
 import { createBlurredArtDataUrl } from '../utils/image';
 import QRCode from 'qrcode';
@@ -18,6 +16,7 @@ import { useDebouncedCallback } from 'use-debounce';
 
 interface GeneratePageProps {
   authError: string | null;
+  connected: boolean;
 }
 
 // Songs per generated PDF. Larger playlists are split across several files so
@@ -37,22 +36,24 @@ const TOGGLE_BASE =
 const KNOB_BASE =
   'inline-block h-4 w-4 transform rounded-full bg-white transition-transform';
 
-export function GeneratePage({ authError }: GeneratePageProps) {
+export function GeneratePage({ authError, connected }: GeneratePageProps) {
   const [songs, setSongs] = useState<Song[]>([]);
   const [playlistName, setPlaylistName] = useState('');
-  const [showBackWarning, setShowBackWarning] = useState(false);
-  const [frontStyle, setFrontStyle] = useState<CardStyle>('plain');
-  const [backStyle, setBackStyle] = useState<CardStyle>('plain');
+  const [playlistDescription, setPlaylistDescription] = useState('');
+  // The generator always opens on the picker; loading or continuing a deck
+  // switches to the editable card view.
+  const [view, setView] = useState<'picker' | 'deck'>('picker');
+  const [frontStyle, setFrontStyle] = useState<CardStyle>('flair');
+  const [backStyle, setBackStyle] = useState<CardStyle>('flair');
   const [backdropArtUrl, setBackdropArtUrl] = useState<string | null>(null);
   const [backdropBlur, setBackdropBlur] = useState(12);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [previewQr, setPreviewQr] = useState<string | null>(null);
-  const [portrait, setPortrait] = useState(false);
+  const [portrait, setPortrait] = useState(true);
   const [paperSize, setPaperSize] = useState<PaperSize>('a4');
   const [songLimit, setSongLimit] = useState<number | null>(null);
   const [generating, setGenerating] = useState(false);
   const [pdfError, setPdfError] = useState<string | null>(null);
-  const connected = isConnected();
 
   // A curated deck from the landing page arrives as ?playlist=<url>. When the
   // user is connected we import it automatically; otherwise PlaylistInput's
@@ -120,6 +121,7 @@ export function GeneratePage({ authError }: GeneratePageProps) {
       setSongs(JSON.parse(storedSongs));
     }
     setPlaylistName(localStorage.getItem('playlistName') ?? '');
+    setPlaylistDescription(localStorage.getItem('playlistDescription') ?? '');
   }, []);
 
   // Auto-import a curated deck linked from the landing page. Attempted once per
@@ -132,14 +134,17 @@ export function GeneratePage({ authError }: GeneratePageProps) {
     setImportError(null);
     (async () => {
       try {
-        const { name, tracks } = await fetchPlaylist(
+        const { name, description, tracks } = await fetchPlaylist(
           extractPlaylistId(playlistParam),
         );
         if (cancelled) return;
         localStorage.setItem('songs', JSON.stringify(tracks));
         localStorage.setItem('playlistName', name);
+        localStorage.setItem('playlistDescription', description);
         setPlaylistName(name);
+        setPlaylistDescription(description);
         setSongs(tracks);
+        setView('deck');
         // Drop the param so a refresh doesn't re-import the deck.
         setSearchParams({}, { replace: true });
       } catch (err) {
@@ -173,19 +178,18 @@ export function GeneratePage({ authError }: GeneratePageProps) {
     setSongs(newSongs);
   };
 
-  const handlePlaylistLoad = (name: string, newSongs: Song[]) => {
+  const handlePlaylistLoad = (
+    name: string,
+    description: string,
+    newSongs: Song[],
+  ) => {
     saveSongsDebounced(newSongs);
     localStorage.setItem('playlistName', name);
+    localStorage.setItem('playlistDescription', description);
     setPlaylistName(name);
+    setPlaylistDescription(description);
     setSongs(newSongs);
-  };
-
-  const handleBack = () => {
-    setShowBackWarning(false);
-    localStorage.removeItem('songs');
-    localStorage.removeItem('playlistName');
-    setPlaylistName('');
-    setSongs([]);
+    setView('deck');
   };
 
   if (importing) {
@@ -197,15 +201,19 @@ export function GeneratePage({ authError }: GeneratePageProps) {
     );
   }
 
-  if (songs.length === 0) {
+  // Always open on the picker; only show the deck once one is loaded and the
+  // user has chosen to view it (via import or the Continue shortcut).
+  if (view !== 'deck' || songs.length === 0) {
     return (
       <PlaylistInput
         onPlaylistLoad={handlePlaylistLoad}
         isConnected={connected}
-        onConnect={redirectToSpotifyLogin}
         authError={authError}
         initialUrl={playlistParam ?? ''}
         initialError={importError}
+        savedPlaylistName={playlistName}
+        savedSongCount={songs.length}
+        onContinue={() => setView('deck')}
       />
     );
   }
@@ -250,28 +258,30 @@ export function GeneratePage({ authError }: GeneratePageProps) {
 
   return (
     <div className="min-h-screen px-4 py-8 sm:px-6 lg:px-8">
-      {showBackWarning && (
-        <WarningPopUp
-          onCancel={() => setShowBackWarning(false)}
-          onContinue={handleBack}
-          message="Going back will lose your changes to the track data. Are you sure?"
-        />
-      )}
       <div className="mx-auto w-full max-w-7xl">
         <div className="mb-8 text-center">
-          <h1 className="gradient-text font-display text-3xl font-black uppercase tracking-tight sm:text-4xl">
-            Blind Song Scanner
-          </h1>
-          <p className="mt-1 text-sm uppercase tracking-[0.3em] text-white/50">
-            Card Generator
-          </p>
-          <Link
-            to="/"
-            className="mt-2 inline-block text-xs text-white/40 transition-colors hover:text-party-pink sm:text-sm"
-          >
-            ← Home
+          <Link to="/" className="inline-block transition hover:opacity-80">
+            <h1 className="gradient-text font-display text-3xl font-black uppercase tracking-tight sm:text-4xl">
+              Blind Song Scanner
+            </h1>
+            <p className="mt-1 text-sm uppercase tracking-[0.3em] text-white/50">
+              Card Generator
+            </p>
           </Link>
         </div>
+
+        {playlistName && (
+          <div className="mb-6 text-center">
+            <h2 className="font-display text-2xl font-black text-white sm:text-3xl">
+              {playlistName}
+            </h2>
+            {playlistDescription && (
+              <p className="mx-auto mt-2 max-w-2xl text-sm text-white/60">
+                {playlistDescription}
+              </p>
+            )}
+          </div>
+        )}
 
         <div className="surface mb-4 p-4 text-xs text-white/60 sm:text-sm">
           Edit the song info below if needed.
@@ -297,11 +307,11 @@ export function GeneratePage({ authError }: GeneratePageProps) {
           <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-center gap-4">
               <button
-                onClick={() => setShowBackWarning(true)}
+                onClick={() => setView('picker')}
                 className="inline-flex items-center text-sm text-white/60 transition-colors hover:text-white"
               >
                 <ArrowLeft className="mr-1 h-4 w-4" />
-                Back
+                Playlists
               </button>
               <h2 className="font-display text-lg font-bold text-white sm:text-xl">
                 Your tracks

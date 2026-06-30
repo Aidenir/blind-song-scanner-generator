@@ -1,3 +1,5 @@
+import QRCode from 'qrcode';
+
 // Arcade-style treatment knobs for the album-art tile background. Tweak these
 // to make the effect louder or more subtle.
 const OUTPUT_SIZE = 600; // render the tile art at a fixed, crisp resolution
@@ -187,4 +189,112 @@ export async function createBlurredArtDataUrl(
   // A heavily blurred image is extremely compressible, so a lower JPEG quality
   // is visually indistinguishable here and keeps the file tiny.
   return out.toDataURL('image/jpeg', BLURRED_JPEG_QUALITY);
+}
+
+// Disco gradient applied to the QR modules: dark, saturated jewel tones so the
+// code stays high-contrast against white and reliably scannable.
+const QR_GRADIENT: [number, string][] = [
+  [0, '#4311a8'], // deep violet
+  [0.5, '#9d18a6'], // purple-magenta
+  [1, '#c01477'], // hot pink
+];
+
+// Traces a rounded-rectangle path with arcTo so we don't depend on
+// ctx.roundRect, which is missing on older mobile browsers (pre-Safari 15.4).
+function roundedRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+): void {
+  const rad = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rad, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rad);
+  ctx.arcTo(x + w, y + h, x, y + h, rad);
+  ctx.arcTo(x, y + h, x, y, rad);
+  ctx.arcTo(x, y, x + w, y, rad);
+  ctx.closePath();
+}
+
+/**
+ * Renders a QR code in a rounded "dots" style — data modules as circles and the
+ * three finder patterns as rounded squares — filled with a diagonal disco
+ * gradient on a transparent background (the quiet zone shows what's behind it).
+ * The gradient colours stay dark enough, and the finder patterns solid enough,
+ * to keep the code scannable.
+ */
+export async function createFunkyQrDataUrl(
+  text: string,
+  size = 512,
+  stops: [number, string][] = QR_GRADIENT,
+): Promise<string> {
+  const qr = QRCode.create(text, { errorCorrectionLevel: 'M' });
+  const count = qr.modules.size;
+  const margin = 4; // quiet zone, in modules
+  const total = count + margin * 2;
+  const cell = Math.max(1, Math.floor(size / total));
+  const dim = cell * total;
+  const off = margin * cell;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = dim;
+  canvas.height = dim;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Could not get 2D context for QR');
+  }
+
+  // The three finder patterns (top-left, top-right, bottom-left) get drawn as
+  // crisp rounded squares; everything else becomes a dot.
+  const finders: [number, number][] = [
+    [0, 0],
+    [0, count - 7],
+    [count - 7, 0],
+  ];
+  const inFinder = (r: number, c: number) =>
+    finders.some(([fr, fc]) => r >= fr && r < fr + 7 && c >= fc && c < fc + 7);
+
+  ctx.fillStyle = '#000000';
+
+  // Data modules as dots.
+  for (let r = 0; r < count; r++) {
+    for (let c = 0; c < count; c++) {
+      if (!qr.modules.get(r, c) || inFinder(r, c)) continue;
+      const x = off + c * cell + cell / 2;
+      const y = off + r * cell + cell / 2;
+      ctx.beginPath();
+      ctx.arc(x, y, cell * 0.46, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Finder patterns: rounded outer ring + rounded inner square.
+  finders.forEach(([fr, fc]) => {
+    const x = off + fc * cell;
+    const y = off + fr * cell;
+    roundedRectPath(ctx, x, y, 7 * cell, 7 * cell, cell * 1.7);
+    ctx.fill();
+    // Punch the ring hole.
+    ctx.save();
+    ctx.globalCompositeOperation = 'destination-out';
+    roundedRectPath(ctx, x + cell, y + cell, 5 * cell, 5 * cell, cell * 1.2);
+    ctx.fill();
+    ctx.restore();
+    // Solid centre.
+    roundedRectPath(ctx, x + 2 * cell, y + 2 * cell, 3 * cell, 3 * cell, cell);
+    ctx.fill();
+  });
+
+  // Recolour every drawn shape with the gradient.
+  ctx.globalCompositeOperation = 'source-in';
+  const grad = ctx.createLinearGradient(0, 0, dim, dim);
+  stops.forEach(([offset, color]) => grad.addColorStop(offset, color));
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, dim, dim);
+  ctx.globalCompositeOperation = 'source-over';
+
+  return canvas.toDataURL('image/png');
 }

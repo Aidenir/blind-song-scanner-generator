@@ -84,21 +84,29 @@ export function LandingPage() {
             generator for you.
           </p>
 
-          <div className="mt-7 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="mt-7 grid gap-4 sm:grid-cols-2">
             {CURATED_PLAYLISTS.map((playlist) => (
               <Link
                 key={playlist.url}
                 to={`/generate?playlist=${encodeURIComponent(playlist.url)}`}
-                className="surface group flex items-center gap-4 p-4 transition-all hover:-translate-y-0.5 hover:border-party-gold/50 hover:shadow-glow"
+                className="surface group flex items-center gap-4 p-5 transition-all hover:-translate-y-0.5 hover:border-party-gold/50 hover:shadow-glow"
               >
-                <span className="flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-xl bg-party-gold/15 text-party-gold transition-colors group-hover:bg-party-gold/25">
-                  <Disc3 className="h-6 w-6" />
-                </span>
+                {playlist.imageUrl ? (
+                  <img
+                    src={playlist.imageUrl}
+                    alt=""
+                    className="h-14 w-14 flex-shrink-0 rounded-xl object-cover"
+                  />
+                ) : (
+                  <span className="flex h-12 w-12 flex-shrink-0 items-center justify-center rounded-xl bg-party-gold/15 text-party-gold transition-colors group-hover:bg-party-gold/25">
+                    <Disc3 className="h-7 w-7" />
+                  </span>
+                )}
                 <span className="min-w-0">
-                  <span className="block truncate font-display font-bold text-white">
+                  <span className="block font-display text-base font-bold leading-snug text-white">
                     {playlist.name}
                   </span>
-                  <span className="block truncate text-xs text-white/50">
+                  <span className="mt-0.5 block text-xs text-white/50">
                     {playlist.blurb}
                   </span>
                 </span>

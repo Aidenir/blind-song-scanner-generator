@@ -4,12 +4,14 @@ import type { Song } from '../types';
 import {
   createAlbumArtDataUrl,
   createBlurredArtDataUrl,
-  rasterizeToPng,
+  createFunkyQrDataUrl,
 } from './image';
-import type { RasterImage } from './image';
-import appQrUrl from '../assets/app-qr.png';
 
-const APP_URL = 'play.blindsongscanner.com';
+// Full URL encoded in the cover QR, and the (protocol-less) text shown below it.
+const PLAY_URL = 'https://song-game.viha.se/play';
+const APP_URL = 'song-game.viha.se/play';
+// Card-generator home, printed in the page footer.
+const GENERATOR_URL = 'song-game.viha.se';
 
 const MARGIN_CM = 1.5;
 const SPACING_CM = 0;
@@ -242,7 +244,7 @@ function drawCoverPanel(
   h: number,
   playlistName: string,
   coverArt: string[],
-  appQr: RasterImage | null,
+  appQr: string | null,
 ) {
   let cy = y;
 
@@ -306,7 +308,7 @@ function drawCoverPanel(
     cy += 0.5;
 
     const qr = Math.max(1.5, Math.min(w - 1.4, y + h - cy - 0.8));
-    pdf.addImage(appQr.dataUrl, 'PNG', x + (w - qr) / 2, cy, qr, qr);
+    pdf.addImage(appQr, 'PNG', x + (w - qr) / 2, cy, qr, qr);
     pdf.setFont('helvetica', 'normal');
     pdf.setTextColor(29, 185, 84);
     pdf.setFontSize(7);
@@ -325,7 +327,7 @@ function renderLeaflet(
   paper: { width: number; height: number },
   layout: CardLayout,
   coverArt: string[],
-  appQr: RasterImage | null,
+  appQr: string | null,
 ) {
   const panelW = layout.cardW;
   // Panel height is independent of the card height: the rules and cover need
@@ -369,6 +371,141 @@ function renderLeaflet(
   pdf.rect(x, top, panelW, stripH);
 }
 
+// A soft, translucent colour blob — fakes a disco-light glow on the dark backs.
+function drawDiscoGlow(
+  pdf: jsPDF,
+  cx: number,
+  cy: number,
+  r: number,
+  color: [number, number, number],
+  opacity: number,
+) {
+  pdf.setGState(new GState({ opacity }));
+  pdf.setFillColor(color[0], color[1], color[2]);
+  pdf.circle(cx, cy, r, 'F');
+  pdf.setGState(new GState({ opacity: 1 }));
+}
+
+// A little vinyl record: black disc, grooves, coloured label and centre hole.
+function drawVinylRecord(pdf: jsPDF, cx: number, cy: number, r: number) {
+  pdf.setFillColor(12, 12, 16);
+  pdf.circle(cx, cy, r, 'F');
+  pdf.setDrawColor(70, 70, 78);
+  pdf.setLineWidth(0.015);
+  for (let rr = r * 0.42; rr < r * 0.95; rr += r * 0.13) {
+    pdf.circle(cx, cy, rr, 'S');
+  }
+  pdf.setFillColor(255, 46, 151);
+  pdf.circle(cx, cy, r * 0.3, 'F');
+  pdf.setFillColor(12, 12, 16);
+  pdf.circle(cx, cy, r * 0.045, 'F');
+}
+
+// One decorative panel on the back of the leaflet: a dimmed album-art collage,
+// disco glows, a vinyl record and disco corner brackets.
+function drawLeafletBackPanel(
+  pdf: jsPDF,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  coverArt: string[],
+) {
+  pdf.setFillColor(18, 18, 24);
+  pdf.rect(x, y, w, h, 'F');
+
+  if (coverArt.length > 0) {
+    const cols = 2;
+    const cellW = w / cols;
+    const rows = Math.max(2, Math.round(h / cellW));
+    const cellH = h / rows;
+    let idx = 0;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const artIndex = idx % coverArt.length;
+        idx++;
+        // Alias by index so the handful of covers embed once, not per tile.
+        pdf.addImage(
+          coverArt[artIndex],
+          'JPEG',
+          x + c * cellW,
+          y + r * cellH,
+          cellW,
+          cellH,
+          `lb-art-${artIndex}`,
+          'FAST',
+        );
+      }
+    }
+    // Dark scrim so the bright graphics on top stay legible.
+    pdf.setGState(new GState({ opacity: 0.62 }));
+    pdf.setFillColor(10, 10, 16);
+    pdf.rect(x, y, w, h, 'F');
+    pdf.setGState(new GState({ opacity: 1 }));
+  }
+
+  const [pink, orange, gold, cyan] = BRACKET_COLORS;
+  drawDiscoGlow(pdf, x + w * 0.22, y + h * 0.16, w * 0.45, pink, 0.28);
+  drawDiscoGlow(pdf, x + w * 0.85, y + h * 0.34, w * 0.4, cyan, 0.24);
+  drawDiscoGlow(pdf, x + w * 0.3, y + h * 0.82, w * 0.5, gold, 0.2);
+  drawDiscoGlow(pdf, x + w * 0.8, y + h * 0.7, w * 0.3, orange, 0.22);
+
+  drawVinylRecord(pdf, x + w * 0.5, y + h * 0.4, w * 0.26);
+
+  drawCornerBrackets(pdf, x, y, w, h);
+
+  // Wordmark across the lower third.
+  pdf.setFont('helvetica', 'bold');
+  pdf.setTextColor(255, 255, 255);
+  pdf.setFontSize(12);
+  pdf.text('BLIND SONG\nSCANNER', x + w / 2, y + h * 0.66, {
+    align: 'center',
+    baseline: 'top',
+    lineHeightFactor: 1.1,
+  });
+  pdf.setFont('helvetica', 'italic');
+  pdf.setFontSize(7.5);
+  pdf.setTextColor(255, 210, 63);
+  pdf.text('let the music play', x + w / 2, y + h * 0.83, {
+    align: 'center',
+    baseline: 'top',
+  });
+  pdf.setTextColor(0);
+}
+
+// Renders the reverse of the leaflet sheet: three fun, disco-themed panels that
+// line up with the front folds, so the cut-out leaflet is decorated on both
+// sides. The page would otherwise be blank (it exists to keep double-sided tile
+// alignment).
+function renderLeafletBack(
+  pdf: jsPDF,
+  paper: { width: number; height: number },
+  layout: CardLayout,
+  coverArt: string[],
+) {
+  const panelW = layout.cardW;
+  const panelH = Math.max(layout.cardH, 9);
+  const stripH = panelH * 3;
+  const x = (paper.width - panelW) / 2;
+  const top = Math.max(MARGIN_CM, (paper.height - stripH) / 2);
+
+  for (let i = 0; i < 3; i++) {
+    drawLeafletBackPanel(pdf, x, top + panelH * i, panelW, panelH, coverArt);
+  }
+
+  // Dashed fold lines and a solid cut border, mirroring the front.
+  pdf.setDrawColor(220);
+  pdf.setLineWidth(0.02);
+  pdf.setLineDashPattern([0.15, 0.1], 0);
+  pdf.line(x, top + panelH, x + panelW, top + panelH);
+  pdf.line(x, top + panelH * 2, x + panelW, top + panelH * 2);
+  pdf.setLineDashPattern([], 0);
+
+  pdf.setDrawColor(0);
+  pdf.setLineWidth(0.02);
+  pdf.rect(x, top, panelW, stripH);
+}
+
 // Builds album-art data URLs keyed by source URL. Failures (e.g. a missing
 // image or a CORS error) are skipped so the tile just falls back to a plain
 // background.
@@ -398,7 +535,7 @@ function drawFooter(pdf: jsPDF, pageWidth: number, pageHeight: number) {
   pdf.setFont('helvetica', 'normal');
   pdf.setFontSize(8);
   pdf.setTextColor(100);
-  pdf.text('generate.blindsongscanner.com', pageWidth / 2, pageHeight - 0.5, {
+  pdf.text(GENERATOR_URL, pageWidth / 2, pageHeight - 0.5, {
     align: 'center',
   });
   pdf.setTextColor(0);
@@ -493,33 +630,37 @@ function drawFrontTile(
     }
   };
 
-  // Positions are kept as fractions of the card height so they scale between
-  // the square and portrait shapes.
+  // Layout: artist across the top, the release year large and centred as the
+  // focal point, and the title anchored along the bottom. Positions are
+  // fractions of the card height so they scale between square and portrait.
   pdf.setFont('helvetica', 'bold');
   setBodyColor();
-  pdf.setFontSize(14);
+  pdf.setFontSize(13);
   pdf.text(song.artist, centerX, y + cardH * (1 / 6), textOptions);
 
-  // Year gets a colour pop in flair mode (still cheap on ink).
-  if (style === 'flair') {
-    pdf.setTextColor(255, 46, 151);
-  }
-  pdf.setFontSize(20);
-  pdf.text(
-    String(song.year || ''),
-    centerX,
-    y + cardH * (5.3 / 6),
-    textOptions,
-  );
-
-  // Anchor the title just above the year and let wrapped lines grow upward so a
-  // long multi-line title never overlaps the year.
-  setBodyColor();
-  pdf.setFontSize(16);
+  // Title near the bottom; wrapped lines grow upward so a long multi-line title
+  // never collides with the year in the middle.
+  pdf.setFontSize(14);
   const titleLines = pdf.splitTextToSize(song.title, cardW - 0.5);
   const titleBaselineY =
-    y + cardH * (4.4 / 6) - (titleLines.length - 1) * lineHeightCm(pdf);
+    y + cardH * (5.4 / 6) - (titleLines.length - 1) * lineHeightCm(pdf);
   pdf.text(titleLines, centerX, titleBaselineY, textOptions);
+
+  // The big centrepiece: the release year, centred vertically on the card.
+  if (style === 'flair') {
+    pdf.setTextColor(255, 46, 151);
+  } else {
+    setBodyColor();
+  }
+  if (hasArt) {
+    pdf.setLineWidth(0.05); // thicker outline so the large year reads over art
+  }
+  pdf.setFontSize(54);
+  pdf.text(String(song.year || ''), centerX, y + cardH * 0.5, {
+    align: 'center',
+    baseline: 'middle',
+    ...(hasArt ? { renderingMode: 'fillThenStroke' as const } : {}),
+  });
 }
 
 // Draws a page of QR-code backs for songs starting at startIndex. Columns are
@@ -599,10 +740,12 @@ async function drawQrBackPage(
         'spotify:track:',
         'https://open.spotify.com/track/',
       );
-      const qrDataUrl = await QRCode.toDataURL(spotifyUrl, {
-        width: qrSize * 28.35, // cm -> points (1 cm = 28.35 points)
-        margin: 1,
-      });
+      // Plain stays black for max contrast; the fun styles get a disco-gradient
+      // QR (still dark enough to scan reliably).
+      const qrDataUrl =
+        style === 'plain'
+          ? await QRCode.toDataURL(spotifyUrl, { width: 512, margin: 1 })
+          : await createFunkyQrDataUrl(spotifyUrl, 512);
       pdf.addImage(qrDataUrl, 'PNG', qrX, qrY, qrSize, qrSize);
     } catch (error) {
       console.error('Error generating QR code:', error);
@@ -680,10 +823,12 @@ export async function generatePDF(
           backdropBlur,
         ).catch(() => null)
       : null;
-  // Branded app QR for the cover; null if it fails to rasterize or there is no
-  // leaflet on this part.
+  // QR linking to the web player, shown on the cover; null if it fails to
+  // render or there is no leaflet on this part.
   const appQr = includeLeaflet
-    ? await rasterizeToPng(appQrUrl, 1).catch(() => null)
+    ? await QRCode.toDataURL(PLAY_URL, { width: 512, margin: 1 }).catch(
+        () => null,
+      )
     : null;
 
   const pdf = new jsPDF({
@@ -696,13 +841,15 @@ export async function generatePDF(
   pdf.setFont('helvetica');
   pdf.setLanguage('en-US');
 
-  // Fold-down instruction leaflet on the first sheet. Its blank back keeps the
-  // tiles aligned for double-sided printing — tile fronts stay on odd pages and
-  // their QR backs on even pages. Skipped on later parts of a split playlist,
-  // where the tiles simply start on page 1 (which is still an odd front page).
+  // Fold-down instruction leaflet on the first sheet. Its back carries a fun
+  // disco-themed design and keeps the tiles aligned for double-sided printing —
+  // tile fronts stay on odd pages and their QR backs on even pages. Skipped on
+  // later parts of a split playlist, where the tiles simply start on page 1
+  // (which is still an odd front page).
   if (includeLeaflet) {
     renderLeaflet(pdf, playlistName, paper, layout, coverArt, appQr);
-    pdf.addPage(); // blank back of the leaflet sheet
+    pdf.addPage(); // decorative back of the leaflet sheet
+    renderLeafletBack(pdf, paper, layout, coverArt);
     pdf.addPage(); // song tiles begin on a fresh sheet
   }
 

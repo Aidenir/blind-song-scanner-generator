@@ -14,6 +14,31 @@ const EXPIRES_AT_KEY = 'spotify_expires_at';
 const CODE_VERIFIER_KEY = 'spotify_code_verifier';
 const STATE_KEY = 'spotify_auth_state';
 const RETURN_TO_KEY = 'spotify_return_to';
+const CLIENT_ID_KEY = 'spotify_client_id';
+
+// The Redirect URI that must be registered in the Spotify app. Shown to users
+// setting up their own app, and sent in every auth request.
+export const REDIRECT_URI = SPOTIFY_REDIRECT_URI;
+
+// A user-supplied Client ID (for those running their own Spotify app) takes
+// precedence over the build-time default. Returns '' when neither is set.
+export function getClientId(): string {
+  return localStorage.getItem(CLIENT_ID_KEY) ?? SPOTIFY_CLIENT_ID ?? '';
+}
+
+// The override the user has saved, if any (empty when relying on the default).
+export function getStoredClientId(): string {
+  return localStorage.getItem(CLIENT_ID_KEY) ?? '';
+}
+
+export function setClientId(id: string): void {
+  const trimmed = id.trim();
+  if (trimmed) {
+    localStorage.setItem(CLIENT_ID_KEY, trimmed);
+  } else {
+    localStorage.removeItem(CLIENT_ID_KEY);
+  }
+}
 
 // Path to return to after the OAuth round-trip (the redirect URI is a single
 // fixed page, so we remember where login started). Consumed once.
@@ -80,8 +105,9 @@ export function logout(): void {
 }
 
 export async function redirectToSpotifyLogin(): Promise<void> {
-  if (!SPOTIFY_CLIENT_ID) {
-    throw new Error('VITE_SPOTIFY_CLIENT_ID is not set');
+  const clientId = getClientId();
+  if (!clientId) {
+    throw new Error('No Spotify Client ID set. Add your own below to connect.');
   }
 
   const verifier = generateRandomString(64);
@@ -99,12 +125,15 @@ export async function redirectToSpotifyLogin(): Promise<void> {
 
   const params = new URLSearchParams({
     response_type: 'code',
-    client_id: SPOTIFY_CLIENT_ID,
+    client_id: clientId,
     scope: SPOTIFY_SCOPES,
     code_challenge_method: 'S256',
     code_challenge: challenge,
     redirect_uri: SPOTIFY_REDIRECT_URI,
     state,
+    // Always show the Spotify auth dialog so signing out is meaningful and the
+    // user can pick or switch accounts (Spotify keeps its own session).
+    show_dialog: 'true',
   });
 
   window.location.href = `${SPOTIFY_AUTH_BASE}/authorize?${params.toString()}`;
@@ -140,7 +169,7 @@ export async function handleAuthRedirect(): Promise<void> {
     grant_type: 'authorization_code',
     code,
     redirect_uri: SPOTIFY_REDIRECT_URI,
-    client_id: SPOTIFY_CLIENT_ID,
+    client_id: getClientId(),
     code_verifier: verifier,
   });
 
@@ -166,7 +195,7 @@ async function refreshAccessToken(): Promise<string> {
   const body = new URLSearchParams({
     grant_type: 'refresh_token',
     refresh_token: refreshToken,
-    client_id: SPOTIFY_CLIENT_ID,
+    client_id: getClientId(),
   });
 
   const response = await fetch(`${SPOTIFY_AUTH_BASE}/api/token`, {

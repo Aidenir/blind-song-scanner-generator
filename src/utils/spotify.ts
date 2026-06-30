@@ -27,22 +27,61 @@ export function extractPlaylistId(url: string): string {
 
 export interface Playlist {
   name: string;
+  description: string;
   tracks: Song[];
 }
 
-// Fetches the playlist's name and all of its tracks.
-export async function fetchPlaylist(playlistId: string): Promise<Playlist> {
-  const [name, tracks] = await Promise.all([
-    fetchPlaylistName(playlistId),
-    fetchPlaylistTracks(playlistId),
-  ]);
-  return { name, tracks };
+export interface SpotifyUser {
+  displayName: string;
+  imageUrl?: string;
 }
 
-async function fetchPlaylistName(playlistId: string): Promise<string> {
+// Fetches the signed-in user's profile (name + avatar) for the account box.
+export async function fetchCurrentUser(): Promise<SpotifyUser> {
+  const token = await getAccessToken();
+  const response = await fetch(`${SPOTIFY_API_BASE}/me`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+
+  if (!response.ok) {
+    throw new Error('Failed to fetch Spotify profile');
+  }
+
+  const data: {
+    display_name?: string;
+    id: string;
+    images?: { url: string }[];
+  } = await response.json();
+
+  return {
+    displayName: data.display_name || data.id || 'Spotify user',
+    imageUrl: data.images?.[0]?.url,
+  };
+}
+
+// Fetches the playlist's name, description and all of its tracks.
+export async function fetchPlaylist(playlistId: string): Promise<Playlist> {
+  const [meta, tracks] = await Promise.all([
+    fetchPlaylistMeta(playlistId),
+    fetchPlaylistTracks(playlistId),
+  ]);
+  return { ...meta, tracks };
+}
+
+// Decodes the HTML entities Spotify uses in descriptions (e.g. &#x27; &amp;).
+function decodeEntities(text: string): string {
+  if (!text) return '';
+  const el = document.createElement('textarea');
+  el.innerHTML = text;
+  return el.value;
+}
+
+async function fetchPlaylistMeta(
+  playlistId: string,
+): Promise<{ name: string; description: string }> {
   const token = await getAccessToken();
   const response = await fetch(
-    `${SPOTIFY_API_BASE}/playlists/${playlistId}?fields=name`,
+    `${SPOTIFY_API_BASE}/playlists/${playlistId}?fields=name,description`,
     {
       headers: {
         Authorization: `Bearer ${token}`,
@@ -54,8 +93,11 @@ async function fetchPlaylistName(playlistId: string): Promise<string> {
     throw new Error('Failed to fetch playlist data');
   }
 
-  const data: { name: string } = await response.json();
-  return data.name;
+  const data: { name: string; description?: string } = await response.json();
+  return {
+    name: data.name,
+    description: decodeEntities(data.description ?? ''),
+  };
 }
 
 async function fetchPlaylistTracks(playlistId: string): Promise<Song[]> {
